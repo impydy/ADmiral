@@ -63,6 +63,7 @@ public static partial class I18n
         ["log.vulns"] = ("CVE-adatok letöltve: {n} termék frissítve ({mapped} ismert program), {errors} hiba", "CVE data downloaded: {n} product(s) updated ({mapped} known programs), {errors} error(s)"),
         ["err.pkg_folder"] = ("Adja meg a csomagmappát a Beállításokban (Csomagok).", "Set the package folder in Settings (Packages)."),
         ["log.pkg_upload"] = ("Csomagfájl feltöltve: {id} / {file}", "Package file added: {id} / {file}"),
+        ["err.message_not_found"] = ("Ez az üzenet már nincs az előzmények között: {id}", "This message is no longer in the history: {id}"),
         ["err.dep_no_targets"] = ("Válasszon ki legalább egy gépet.", "Select at least one computer."),
         ["err.chain_path"] = ("Érvénytelen elérési út a célgépen: „{path}” (teljes helyi út kell, pl. C:\\ProgramData\\Ceg\\fajl.txt; helyettesítő karakter nélkül)", "Invalid path on the computer: '{path}' (a full local path is needed, e.g. C:\\ProgramData\\Company\\file.txt; no wildcards)"),
         ["err.chain_syspath"] = ("A(z) „{path}” a Windows mappájában vagy a felhasználói profilok alatt van: ide csak akkor másol, ha a lépésnél engedélyezi a rendszermappát", "'{path}' is in the Windows folder or under the user profiles: the step copies there only if you allow system folders for it"),

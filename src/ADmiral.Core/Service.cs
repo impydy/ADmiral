@@ -359,6 +359,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var modeChanged = next.Mode != Settings.Mode;
         var directoryChanged = modeChanged || Fingerprint(next.Ldap) != Fingerprint(Settings.Ldap);
         var retentionChanged = next.Logins.RetentionDays != Settings.Logins.RetentionDays;
+        if (next.Messages.HistoryKeep < Settings.Messages.HistoryKeep) Store.PruneMessages(next.Messages.HistoryKeep);
         Settings = next;
         Store.LogonRetentionDays = next.Logins.RetentionDays;
         if (retentionChanged) Store.PruneLogons();
@@ -1649,8 +1650,30 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         if (ids.Count == 0) throw new ArgumentException(T("err.dep_no_targets"));
         var comps = Computers().ToDictionary(c => (string)c["guid"]!);
         var targets = ids.Where(comps.ContainsKey).Select(g => comps[g]).ToList();
-        return Jobs.Start("message", "message", progress => RunMessage(targets, msg, secs, progress));
+        return Jobs.Start("message", "message", progress =>
+        {
+            // the history records the computers the message went to (collections resolved now) and the outcome on each
+            var hid = Store.AddMessage(msg, secs, targets.Select(c => ((string)c["guid"]!, Str(c["name"]))), Settings.Messages.HistoryKeep);
+            try
+            {
+                var result = RunMessage(targets, msg, secs, progress);
+                if (hid is { } id) Store.FinishMessage(id, result);
+                return result;
+            }
+            catch (Exception exc) when (hid is { } id)
+            {
+                Store.FailMessage(id, exc is ArgumentException ? exc.Message : $"{exc.GetType().Name}: {exc.Message}");
+                throw;
+            }
+        });
     }
+
+    /// <summary>The sent messages, newest first (Send message page history), without the per-computer details.</summary>
+    public List<Row> MessageHistory() => Store.Messages(Config.MaxMessageHistory);
+
+    /// <summary>One sent message with its computers ("targets": [{guid, name}]) and the outcome on each ("results").</summary>
+    public Row MessageHistoryEntry(long id) =>
+        Store.Message(id) ?? throw new NotFound(T("err.message_not_found", ("id", id)));
 
     private Row RunMessage(List<Row> targets, string text, int seconds, Progress progress)
     {

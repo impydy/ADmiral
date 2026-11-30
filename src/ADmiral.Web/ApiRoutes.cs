@@ -444,6 +444,8 @@ public static partial class WebApp
             var b = await JsonBody.ReadAsync(ctx);
             return J(a.SendMessage(b.StrListOr("ids"), b.OptLongList("fleet_ids") ?? [], b.Str("text"), (int?)b.OptLong("seconds")), 202);
         });
+        app.MapGet("/api/messages/history", () => J(a.MessageHistory()));
+        app.MapGet("/api/messages/history/{id:long}", (long id) => J(a.MessageHistoryEntry(id)));
         app.MapPost("/api/power", async (HttpContext ctx) =>
         {
             // restart / shut down / wake the computers: {ids, fleet_ids, action: reboot|shutdown|wol, seconds, text}

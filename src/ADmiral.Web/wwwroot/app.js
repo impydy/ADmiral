@@ -546,6 +546,7 @@ function applySection() {
 }
 
 function setSection(id, opts = {}) {
+  if (S.section === "message" && id !== "message") msgReset();     // the message page starts over when it is left
   S.section = id;
   store.set("section", id);
   renderRail();
@@ -1951,7 +1952,7 @@ function fleetEditor(fleet, preset) {
 // The Settings page shows one group of sections at a time; the left column lists the groups with their sections.
 // A click on a group shows it from the top, a click on a section shows its group scrolled to that section.
 const SETTINGS_GROUPS = [
-  ["general", ["appearance"]],
+  ["general", ["appearance", "messages"]],
   ["connections", ["directory", "proxy", "sync"]],
   ["inventory", ["scanning", "collect", "winrm", "offline", "logins", "retry"]],     // retry: re-queries the computers
   ["security", ["vulns", "updates"]],
@@ -2072,6 +2073,10 @@ function renderSettings(el) {
       <div class="section" data-sk="deploy"><h3>${t("s.deploy")}</h3><div class="in">
           ${inp("dep-timeout", t("s.dep_timeout"), cfg.deploy.timeout_minutes, 'type="number" min="1" max="1440"')}
           <div class="faint">${esc(t("s.dep_hint"))}</div>
+        </div></div>
+      <div class="section" data-sk="messages"><h3>${t("s.messages")}</h3><div class="in">
+          ${inp("msg-keep", t("s.msg_keep"), cfg.messages?.history_keep ?? 50, 'type="number" min="0" max="1000"')}
+          <div class="faint">${esc(t("s.msg_hint"))}</div>
         </div></div>
       <div class="section" data-sk="offline"><h3>${t("s.offline")}</h3><div class="in">
           ${inp("off-inbox", t("s.off_inbox"), cfg.filecollect.inbox, 'class="mono" placeholder="\\\\server\\admiral-inbox"')}
@@ -2199,6 +2204,7 @@ function renderSettings(el) {
         logins: { enabled: c("lg-track"), path: v("lg-path").trim(), interval_minutes: Number(v("lg-interval")), retention_days: Number(v("lg-retention")) || 60 },
         packages: { folder: v("pk-folder").trim() },
         deploy: { timeout_minutes: Number(v("dep-timeout")) },
+        messages: { history_keep: Number(v("msg-keep")) },
         proxy: { url: v("proxy-url").trim(), pac: v("proxy-pac").trim(), user: v("proxy-user").trim(), allow_untrusted_pac: c("proxy-untrusted-pac") },
         appupdate: { enabled: c("au-enabled"), use_proxy: c("au-proxy") },
         updates: { enabled: c("upd-enabled"), refresh_hours: Number(v("upd-hours")), grace_days: Number(v("upd-grace")) },

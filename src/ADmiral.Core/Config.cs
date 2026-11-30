@@ -186,6 +186,13 @@ public sealed class DeploySettings
     [JsonPropertyName("timeout_minutes")] public int TimeoutMinutes { get; set; } = 10;
 }
 
+/// <summary>Send message page.</summary>
+public sealed class MessageSettings
+{
+    /// <summary>how many sent messages the history keeps (older ones are deleted); 0 = no history</summary>
+    [JsonPropertyName("history_keep")] public int HistoryKeep { get; set; } = 50;
+}
+
 /// <summary>Data synchronisation between ADmiral instances on the same network (encrypted, shared key).</summary>
 public sealed class SyncSettings
 {
@@ -231,6 +238,7 @@ public sealed class Settings
     [JsonPropertyName("vulns")] public VulnSettings Vulns { get; set; } = new();
     [JsonPropertyName("packages")] public PackagesSettings Packages { get; set; } = new();
     [JsonPropertyName("deploy")] public DeploySettings Deploy { get; set; } = new();
+    [JsonPropertyName("messages")] public MessageSettings Messages { get; set; } = new();
     [JsonPropertyName("sync")] public SyncSettings Sync { get; set; } = new();
 }
 
@@ -247,6 +255,9 @@ public static class Config
 {
     /// <summary>The only place ADmiral updates itself from.</summary>
     public const string AppUpdateUrl = "https://tidecrestlabs.com/admiral/releases/";
+
+    /// <summary>The most sent messages the history may keep.</summary>
+    public const int MaxMessageHistory = 1000;
 
     public static readonly IReadOnlyList<string> SyncCategories = ["computers", "fleets", "users", "printers"];
 
@@ -273,6 +284,7 @@ public static class Config
         ["vulns"] = ["enabled", "refresh_days"],
         ["packages"] = ["folder"],
         ["deploy"] = ["timeout_minutes"],
+        ["messages"] = ["history_keep"],
         ["sync"] = ["enabled", "port", "peer", "network", "interval_minutes", "categories"],
     };
 
@@ -283,7 +295,7 @@ public static class Config
         ["scan"] = typeof(ScanSettings), ["retry"] = typeof(RetrySettings), ["proxy"] = typeof(ProxySettings),
         ["updates"] = typeof(UpdatesSettings), ["appupdate"] = typeof(AppUpdateSettings), ["logins"] = typeof(LoginSettings),
         ["filecollect"] = typeof(OfflineSettings), ["vulns"] = typeof(VulnSettings), ["packages"] = typeof(PackagesSettings),
-        ["deploy"] = typeof(DeploySettings), ["sync"] = typeof(SyncSettings),
+        ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings), ["sync"] = typeof(SyncSettings),
     };
 
     internal static readonly HashSet<Type> SectionTypes = [.. Sections.Values];
@@ -506,6 +518,7 @@ public static class Config
         Check(settings.Updates.Months is >= 1 and <= 12, "updates.months must be between 1 and 12");
         Check(settings.Vulns.RefreshDays is >= 1 and <= 90, "vulns.refresh_days must be between 1 and 90");
         Check(settings.Deploy.TimeoutMinutes is >= 1 and <= 1440, "deploy.timeout_minutes must be between 1 and 1440");
+        Check(settings.Messages.HistoryKeep is >= 0 and <= MaxMessageHistory, $"messages.history_keep must be between 0 and {MaxMessageHistory}");
         Check(settings.Logins.IntervalMinutes is >= 1 and <= 1440, "logins.interval_minutes must be between 1 and 1440");
         Check(settings.Logins.RetentionDays is >= 1 and <= 3650, "logins.retention_days must be between 1 and 3650");
         var sy = settings.Sync;
@@ -646,6 +659,11 @@ public static class Config
         [deploy]
         # Deployments page: an installer still running on a computer after this many minutes counts as failed.
         timeout_minutes = 10
+
+        [messages]
+        # Send message page: how many sent messages the history keeps (text, computers, outcome on each);
+        # older ones are deleted. 0 = no history. At most 1000.
+        history_keep = 50
 
         [retry]
         # The "ADmiral retry" Windows service (installed from Settings) re-queries computers that were

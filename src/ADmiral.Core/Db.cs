@@ -229,6 +229,22 @@ public static class Db
             removed_at TEXT NOT NULL
         );
         """,
+        // 16: the messages sent to the computers (Send message page): text, the computers it went to and the outcome on
+        // each; only the newest messages.history_keep are kept
+        """
+        CREATE TABLE IF NOT EXISTS message_history (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts       TEXT NOT NULL,
+            text     TEXT NOT NULL,
+            seconds  INTEGER NOT NULL,
+            status   TEXT NOT NULL,          -- running | done | error
+            error    TEXT,
+            targets  TEXT NOT NULL,          -- JSON [{guid, name}]
+            results  TEXT,                   -- JSON [{name, outcome, detail}]
+            total INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, nobody INTEGER NOT NULL DEFAULT 0,
+            failed INTEGER NOT NULL DEFAULT 0, unreachable INTEGER NOT NULL DEFAULT 0
+        );
+        """,
     ];
 
     /// <summary>The computer fields that come from Active Directory (replaced by every AD sync).</summary>
@@ -1411,6 +1427,62 @@ public sealed class Store : IDisposable
     public Dictionary<string, string> PrinterSampleDays() =>
         Query("SELECT ip, MAX(day) AS day FROM printer_history GROUP BY ip")
             .ToDictionary(r => ((string)r["ip"]!).ToLowerInvariant(), r => (string)r["day"]!);
+
+    // ------------------------------------------------------------------ message history
+    /// <summary>A message still "running" after this long was cut short (the program stopped while sending it).</summary>
+    public static readonly TimeSpan MessageStaleAfter = TimeSpan.FromHours(6);
+
+    /// <summary>Record a message being sent to <paramref name="targets"/> (guid, name); then keep only the newest
+    /// <paramref name="keep"/> (0 = nothing is recorded, the history is emptied). Returns its id, or null when not kept.</summary>
+    public long? AddMessage(string text, int seconds, IEnumerable<(string Guid, string Name)> targets, int keep) => InTx<long?>(() =>
+    {
+        if (keep <= 0) { Execute("DELETE FROM message_history"); return null; }
+        var list = targets.Select(t => new JsonObject { ["guid"] = t.Guid, ["name"] = t.Name }).ToList();
+        Execute("INSERT INTO message_history (ts, text, seconds, status, targets, total) VALUES (?,?,?,?,?,?)",
+                Db.UtcNow(), text, seconds, "running", Db.ToJson(list), list.Count);
+        var id = LastId();
+        PruneMessages(keep);
+        return id;
+    });
+
+    /// <summary>The outcome of a recorded message: {total, ok, nobody, failed, unreachable, results}.</summary>
+    public void FinishMessage(long id, IReadOnlyDictionary<string, object?> result) => InTx(() =>
+        Execute("UPDATE message_history SET status='done', results=?, total=?, ok=?, nobody=?, failed=?, unreachable=? WHERE id=?",
+                Db.ToJson(result.GetValueOrDefault("results")), result.GetValueOrDefault("total") ?? 0, result.GetValueOrDefault("ok") ?? 0,
+                result.GetValueOrDefault("nobody") ?? 0, result.GetValueOrDefault("failed") ?? 0, result.GetValueOrDefault("unreachable") ?? 0, id));
+
+    /// <summary>The message could not be sent at all (e.g. no credentials).</summary>
+    public void FailMessage(long id, string error) => InTx(() =>
+        Execute("UPDATE message_history SET status='error', error=? WHERE id=?", error.Length > 500 ? error[..500] : error, id));
+
+    /// <summary>Drop all but the newest <paramref name="keep"/> messages; returns how many were removed.</summary>
+    public int PruneMessages(int keep) => InTx(() =>
+        Execute("DELETE FROM message_history WHERE id NOT IN (SELECT id FROM message_history ORDER BY id DESC LIMIT ?)", Math.Max(0, keep)));
+
+    /// <summary>The recorded messages, newest first, without the per-computer details: [{id, ts, text, seconds, status,
+    /// error, total, ok, nobody, failed, unreachable}]. A message left "running" for long is "interrupted".</summary>
+    public List<Row> Messages(int limit = 1000, DateTimeOffset? now = null)
+    {
+        var rows = Query("SELECT id, ts, text, seconds, status, error, total, ok, nobody, failed, unreachable FROM message_history ORDER BY id DESC LIMIT ?", limit);
+        foreach (var r in rows) r["status"] = MessageStatus(r, now);
+        return rows;
+    }
+
+    /// <summary>One recorded message with its "targets" [{guid, name}] and "results" [{name, outcome, detail}].</summary>
+    public Row? Message(long id, DateTimeOffset? now = null)
+    {
+        var rows = Query("SELECT * FROM message_history WHERE id=?", id);
+        if (rows.Count == 0) return null;
+        var r = rows[0];
+        r["status"] = MessageStatus(r, now);
+        r["targets"] = ParseJson(r["targets"]) ?? new JsonArray();
+        r["results"] = ParseJson(r["results"]) ?? new JsonArray();
+        return r;
+    }
+
+    private static string MessageStatus(Row r, DateTimeOffset? now) =>
+        r["status"] as string == "running" && Db.ParseIso(r["ts"] as string) is { } ts && (now ?? DateTimeOffset.UtcNow) - ts > MessageStaleAfter
+            ? "interrupted" : (string)r["status"]!;
 
     // ------------------------------------------------------------------ activity
     public void Log(string action, string detail = "") => InTx(() =>
