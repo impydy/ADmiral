@@ -917,8 +917,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         }
         catch (Exception)
         {
-            foreach (var (g, _) in targets)
-                UpdateTarget(dep, g, ("step", "done"), ("outcome", "failed"), ("error", "not started: another deployment is running"));
+            Store.FailUnfinishedTargets(dep, "not started: another deployment is running");     // a cancelled one stays cancelled
             Ev("Not started: another deployment is running");
             Store.FinishDeployment(dep);
             throw;
@@ -1269,8 +1268,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         catch (Exception)
         {
             var why = wu ? "not started: another Windows update installation is running" : "not started: another deployment is running";
-            foreach (var (g, _) in targets)
-                UpdateTarget(dep, g, ("step", "done"), ("outcome", "failed"), ("error", why));
+            Store.FailUnfinishedTargets(dep, why);                                             // a cancelled one stays cancelled
             Ev(char.ToUpperInvariant(why[0]) + why[1..]);
             Store.FinishDeployment(dep);
             throw;
@@ -2107,10 +2105,8 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             if (exc is PackageIntegrityException bad) Store.Log("security", T("log.dep_integrity", ("id", dep), ("file", bad.File)));
             if (exc is ArgumentException) Log.Logger.LogWarning("Deployment {Id} aborted: {Reason}", dep, reason);
             else Log.Logger.LogWarning(exc, "Deployment {Id} aborted: {Reason}", dep, reason);
-            if (Store.Deployment(dep)?["targets"] is List<Row> targets)
-                foreach (var t in targets.Where(t => (string?)t["step"] != "done"))
-                    UpdateTarget(dep, (string)t["guid"]!, ("step", "done"), ("percent", null), ("outcome", "failed"), ("error", reason),
-                                 ("finished", Db.UtcNow()));
+            // one conditional UPDATE: a computer cancelled between a read and a write here would otherwise turn "failed"
+            Store.FailUnfinishedTargets(dep, reason);
             Store.AddDeploymentEvent(dep, $"Deployment aborted before / during the run: {reason}");
             Store.FinishDeployment(dep);
             throw;

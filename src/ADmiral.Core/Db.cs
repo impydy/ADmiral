@@ -1274,6 +1274,12 @@ public sealed class Store : IDisposable
         return done;
     });
 
+    /// <summary>Mark every computer of <paramref name="dep"/> that has not finished as failed with <paramref name="error"/>, in
+    /// one conditional UPDATE: a computer cancelled (or finished) meanwhile keeps its outcome. Returns how many were marked.</summary>
+    public int FailUnfinishedTargets(long dep, string error) => InTx(() =>
+        Execute("UPDATE deployment_target SET step='done', percent=NULL, outcome='failed', error=?, finished=? WHERE deployment_id=? AND step!='done'",
+                error, Db.UtcNow(), dep));
+
     /// <summary>The running process says it still works on <paramref name="dep"/> (see <see cref="FailInterruptedDeployments"/>).</summary>
     /// The heartbeat is written even after another instance closed the deployment as interrupted: a heartbeat that keeps
     /// coming shows the owner is alive (see <see cref="RetryBlockedByOwner"/>).

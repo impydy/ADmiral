@@ -114,6 +114,40 @@ public sealed class DeployCancelTests : IDisposable
     }
 
     [Fact]
+    public void AnAbortedRunKeepsTheCancelledComputers()
+    {
+        // a run that stops as a whole (integrity, no credentials, a job that could not start) fails what has not finished
+        // in one conditional UPDATE: a computer cancelled just before keeps "cancelled", a finished one its outcome
+        var s = App.Store;
+        var dep = s.CreateDeployment("p", "P", "1", "f.exe", "exe", "", [("g1", "A"), ("g2", "B"), ("g3", "C")]);
+        s.UpdateTarget(dep, "g1", new Dictionary<string, object?> { ["step"] = "done", ["outcome"] = "ok" });
+        s.CancelWaitingTargets(dep, ["g2"], "x");
+        Assert.Equal(1, s.FailUnfinishedTargets(dep, "aborted"));
+        var t = Targets(s, dep).ToDictionary(r => (string)r["guid"]!);
+        Assert.Equal("ok", t["g1"]["outcome"]);
+        Assert.Equal("cancelled", t["g2"]["outcome"]);
+        Assert.Equal(("done", "failed", "aborted"), ((string)t["g3"]["step"]!, (string)t["g3"]["outcome"]!, (string)t["g3"]["error"]!));
+    }
+
+    [Fact]
+    public void ACancelDuringAnAbortedRunIsNotOverwritten()
+    {
+        // the run fails as a whole (here: the hook throws) after one computer was cancelled while it ran
+        var file = Installer();
+        var names = Names(3);
+        App.RunDeploymentHook = dep =>
+        {
+            App.CancelDeploymentTargets(dep, [_f.Guid(names[0])]);
+            throw new InvalidOperationException("boom");
+        };
+        var r = App.StartDeployment("Acme.Tool", file, "/S", names);
+        Assert.Equal("error", _f.WaitJob(((JobInfo)r["job"]!).Id).Status);
+        var t = Targets(App.Store, (long)r["id"]!).ToDictionary(x => (string)x["name"]!);
+        Assert.Equal("cancelled", t[names[0]]["outcome"]);
+        Assert.All(names.Skip(1), n => Assert.Equal("failed", t[n]["outcome"]));
+    }
+
+    [Fact]
     public void CancelledDoesNotCountAsFailure()
     {
         var s = App.Store;
