@@ -1657,15 +1657,25 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             try
             {
                 var result = RunMessage(targets, msg, secs, progress);
-                if (hid is { } id) Store.FinishMessage(id, result);
+                if (hid is { } id) Store.FinishMessage(id, ForHistory(result));
                 return result;
             }
             catch (Exception exc) when (hid is { } id)
             {
-                Store.FailMessage(id, exc is ArgumentException ? exc.Message : $"{exc.GetType().Name}: {exc.Message}");
+                Store.FailMessage(id, Diag.Redact(exc is ArgumentException ? exc.Message : $"{exc.GetType().Name}: {exc.Message}"));
                 throw;
             }
         });
+    }
+
+    /// <summary>A message's outcome as the history keeps it: the per-computer details (error texts) redacted like the logs,
+    /// since they stay in the database.</summary>
+    private static Row ForHistory(Row result)
+    {
+        var copy = new Row(result);
+        if (result.GetValueOrDefault("results") is IEnumerable<Row> rows)
+            copy["results"] = rows.Select(r => new Row(r) { ["detail"] = Diag.Redact(r.GetValueOrDefault("detail") as string) }).ToList();
+        return copy;
     }
 
     /// <summary>The sent messages, newest first (Send message page history), without the per-computer details.</summary>

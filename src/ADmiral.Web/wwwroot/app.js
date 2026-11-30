@@ -2204,7 +2204,8 @@ function renderSettings(el) {
         logins: { enabled: c("lg-track"), path: v("lg-path").trim(), interval_minutes: Number(v("lg-interval")), retention_days: Number(v("lg-retention")) || 60 },
         packages: { folder: v("pk-folder").trim() },
         deploy: { timeout_minutes: Number(v("dep-timeout")) },
-        messages: { history_keep: Number(v("msg-keep")) },
+        // an emptied field keeps the current number (Number("") would be 0: the whole history deleted)
+        messages: { history_keep: v("msg-keep").trim() === "" ? (cfg.messages?.history_keep ?? 50) : Number(v("msg-keep")) },
         proxy: { url: v("proxy-url").trim(), pac: v("proxy-pac").trim(), user: v("proxy-user").trim(), allow_untrusted_pac: c("proxy-untrusted-pac") },
         appupdate: { enabled: c("au-enabled"), use_proxy: c("au-proxy") },
         updates: { enabled: c("upd-enabled"), refresh_hours: Number(v("upd-hours")), grace_days: Number(v("upd-grace")) },

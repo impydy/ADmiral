@@ -123,6 +123,34 @@ public sealed class MessageHistoryTests : IDisposable
     }
 
     [Fact]
+    public void TheHistoryKeepsNoSecretsFromErrorTexts()
+    {
+        // the history stays in the database: its error texts are redacted like the logs
+        App.FullScan();
+        var names = App.Computers().Take(2).Select(c => (string)c["name"]!).ToList();
+        App.MessageSender = (_, _, _) => new RemoteRunResult(1, "logon failed: password=Hunter2", "", 0);
+        Assert.Equal("done", _f.WaitJob(App.SendMessage(names, [], "x").Id).Status);
+        var m = App.MessageHistoryEntry((long)Assert.Single(App.MessageHistory())["id"]!);
+        var details = ((JsonArray)m["results"]!).Select(r => (string)r!["detail"]!).ToList();
+        Assert.Equal(2, details.Count);
+        Assert.All(details, d => Assert.DoesNotContain("Hunter2", d));
+        Assert.All(details, d => Assert.Contains("password=***", d));
+
+        App.MessageSender = (_, _, _) => throw new NotSupportedException("token: Hunter2");
+        Assert.Equal("error", _f.WaitJob(App.SendMessage(names, [], "y").Id).Status);
+        Assert.DoesNotContain("Hunter2", (string)App.MessageHistory()[0]["error"]!);
+    }
+
+    [Fact]
+    public void AnEmptiedSettingDoesNotDeleteTheHistory()
+    {
+        // Number("") is 0 in the browser, and 0 means "no history": the form keeps the number instead
+        var app = File.ReadAllText(Path.Combine(WebXssTests.WwwRoot()!, "app.js"));
+        Assert.DoesNotContain("history_keep: Number(v(\"msg-keep\"))", app);
+        Assert.Contains("v(\"msg-keep\").trim() === \"\" ? (cfg.messages?.history_keep ?? 50)", app);
+    }
+
+    [Fact]
     public void LoweringTheSettingPrunesTheHistory()
     {
         using var f = new ServiceFixture(editable: true);
