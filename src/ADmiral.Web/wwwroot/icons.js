@@ -42,6 +42,7 @@ const ICONS = {
   dst_warn: `<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v5.5M12 16v.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
   dst_bad: `<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m9 9 6 6m0-6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
   dst_off: `<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.5 12h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
+  dst_cancel: `<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 18 18 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
   dst_same: `<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.5 10h7M8.5 14h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
   filter: `<path d="M3 5h18M6 12h12M10 19h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>`,
   apps: `<rect x="3" y="3" width="8" height="8" rx="1.5" fill="#f97316"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="#22c55e"/><rect x="3" y="13" width="8" height="8" rx="1.5" fill="#3b82f6"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="#eab308"/>`,

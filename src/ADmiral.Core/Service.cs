@@ -126,6 +126,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// <summary>Replaces the deployment run (tests: a failure outside the per-computer work).</summary>
     internal Func<long, object?>? RunDeploymentHook { get; set; }
 
+    /// <summary>How many computers a deployment works on at once (tests lower it to keep computers queued).</summary>
+    internal int DeployParallelism { get; set; } = 8;
+
     /// <summary>Raised after the sync settings were applied: true = the sync listener should run (the web host starts
     /// or stops its listener accordingly).</summary>
     public event Action<bool>? SyncReconfigured;
@@ -898,7 +901,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var dep = Store.CreateDeployment(pkg.Id, pkg.Name, pkg.Version, file!, kind, cleanArgs, targets);
         Store.Log("deploy", T("log.dep_start", ("id", dep), ("pkg", pkg.Id), ("n", targets.Count)));
         void Ev(string msg) => Store.AddDeploymentEvent(dep, msg);
-        Ev($"Deployment #{dep} started" + (retryOf is { } r ? $" (repeat of #{r}, failed computers only)" : ""));
+        Ev($"Deployment #{dep} started" + (retryOf is { } r ? $" (repeat of #{r}, failed / cancelled computers only)" : ""));
         Ev($"Package: {(pkg.Name.Length > 0 ? pkg.Name : pkg.Id)} ({pkg.Id}) version {(pkg.Version.Length > 0 ? pkg.Version : "-")}");
         Ev($"Installer: {rec.Path} ({kind}), {rec.Size} bytes, SHA-256 {rec.Sha256} (checked again before sending)");
         if (rec.VendorChecked) Ev("The SHA-256 was compared with the vendor's published value");
@@ -929,7 +932,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var d = Store.Deployment(depId) ?? throw new NotFound($"Deployment {depId} not found");
         if ((string?)d["status"] == "running") throw new ArgumentException(T("err.dep_running"));
         if (Store.RetryBlockedByOwner(depId) is { } owner) throw new ArgumentException(T("err.dep_owner_alive", ("owner", owner)));
-        var bad = ((List<Row>)d["targets"]!).Where(t => t["outcome"] as string is "failed" or "unreachable").Select(t => (string)t["guid"]!).ToList();
+        // a cancelled computer was never touched: repeating it finishes what the cancel left out
+        var bad = ((List<Row>)d["targets"]!).Where(t => t["outcome"] as string is "failed" or "unreachable" or "cancelled")
+            .Select(t => (string)t["guid"]!).ToList();
         if (bad.Count == 0) throw new ArgumentException(T("err.dep_no_failed"));
         if ((string?)d["kind"] == "chain")
         {
@@ -941,6 +946,33 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             return StartChainDeployment((string)d["package_id"]!, bad, retryOf: depId);
         }
         return StartDeployment((string)d["package_id"]!, (string)d["file"]!, d["args"] as string ?? "", bad, retryOf: depId);
+    }
+
+    /// <summary>The account this program runs as (who cancelled, in the logs).</summary>
+    private static string Actor =>
+        Environment.UserDomainName is { Length: > 0 } dom && !string.Equals(dom, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+            ? $"{dom}\\{Environment.UserName}" : Environment.UserName;
+
+    /// <summary>Most computers one cancel request may name.</summary>
+    public const int CancelMaxGuids = 10000;
+
+    /// <summary>Cancel the computers of a running deployment that have not started yet (queued / checking the files):
+    /// all of them (<paramref name="guids"/> null) or the given ones. A computer that is already connecting, copying or
+    /// installing goes on to the end - it is never interrupted (the worker claims a computer atomically before it starts
+    /// it, see <see cref="Store.ClaimTarget"/>). Returns {id, cancelled, names}.</summary>
+    public Row CancelDeploymentTargets(long depId, IReadOnlyList<string>? guids = null)
+    {
+        var d = Store.Deployment(depId) ?? throw new NotFound($"Deployment {depId} not found");
+        if ((string?)d["status"] != "running") throw new ArgumentException(T("err.dep_not_running"));
+        if (guids is { Count: > CancelMaxGuids }) throw new ArgumentException($"At most {CancelMaxGuids} computers at once.");
+        var who = Actor;
+        var cancelled = Store.CancelWaitingTargets(depId, guids, $"Cancelled before start by {who}");
+        if (cancelled.Count == 0) throw new ArgumentException(T("err.dep_cancel_none"));
+        var names = cancelled.Select(r => Str(r["name"])).ToList();
+        foreach (var n in names) Store.AddDeploymentEvent(depId, $"Cancelled before start by {who}", n);
+        Store.AddDeploymentEvent(depId, $"Cancelled by {who} before start ({names.Count}): {string.Join(", ", names)}");
+        Store.Log("deploy", Cap(T("log.dep_cancel", ("id", depId), ("n", names.Count), ("names", string.Join(", ", names)), ("who", who)), 2000));
+        return new Row { ["id"] = depId, ["cancelled"] = names.Count, ["names"] = names };
     }
 
     // ------------------------------------------------------------------ BitLocker recovery keys
@@ -1215,7 +1247,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         Store.Log("deploy", T("log.dep_start", ("id", dep), ("pkg", pkg.Id), ("n", targets.Count)));
         void Ev(string msg) => Store.AddDeploymentEvent(dep, msg);
         Ev($"Deployment #{dep} started" + (single is not null ? " (Windows update)" : $" (chain of {steps.Count} steps)")
-           + (retryOf is { } r ? $" (repeat of #{r}, failed computers only)" : ""));
+           + (retryOf is { } r ? $" (repeat of #{r}, failed / cancelled computers only)" : ""));
         Ev($"Package: {(pkg.Name.Length > 0 ? pkg.Name : pkg.Id)} ({pkg.Id}) version {(pkg.Version.Length > 0 ? pkg.Version : "-")}"
            + (pkg.Kind == "winupdate" ? $", Windows build {pkg.OsBuild}" : ""));
         for (var i = 0; i < steps.Count; i++) Ev($"Step {i + 1}: {Chain.Describe(steps[i])}");
@@ -1418,6 +1450,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
 
         void Work(string guid)
         {
+            // taken atomically (queued -> connecting): a computer cancelled meanwhile is not started, and one taken
+            // here can no longer be cancelled
+            if (!Store.ClaimTarget(dep, guid)) return;
             var now = Db.UtcNow();
             if (denied.ContainsKey(guid) || !comps.TryGetValue(guid, out var c))
             {
@@ -1611,7 +1646,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             }
         }
 
-        Parallel.ForEach(targets.Keys.ToList(), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, total)) }, g =>
+        Parallel.ForEach(targets.Keys.ToList(), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(DeployParallelism, total)) }, g =>
         {
             Work(g);
             lock (gate)
@@ -1624,7 +1659,8 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var done = (List<Row>)Store.Deployment(dep)!["targets"]!;
         var ok = done.Count(t => t["outcome"] as string is "ok" or "reboot");
         var failedN = done.Count(t => t["outcome"] as string == "failed");
-        Store.AddDeploymentEvent(dep, $"Deployment finished: {status} (ok {ok}, failed {failedN})");
+        var cancelledN = done.Count(t => t["outcome"] as string == "cancelled");
+        Store.AddDeploymentEvent(dep, $"Deployment finished: {status} (ok {ok}, failed {failedN}" + (cancelledN > 0 ? $", cancelled {cancelledN})" : ")"));
         Store.Log("deploy", T("log.dep_done", ("id", dep), ("status", status)));
         return new Row { ["id"] = dep, ["status"] = status, ["ok"] = ok, ["failed"] = failedN };
     }
@@ -2145,6 +2181,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
 
         void Work(string guid)
         {
+            // taken atomically (queued -> connecting): a computer cancelled meanwhile is not started, and one taken
+            // here can no longer be cancelled
+            if (!Store.ClaimTarget(dep, guid)) return;
             var now = Db.UtcNow();
             if (denied.ContainsKey(guid) || !comps.TryGetValue(guid, out var c))
             {
@@ -2195,7 +2234,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             }
         }
 
-        Parallel.ForEach(targets.Keys.ToList(), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, total)) }, g =>
+        Parallel.ForEach(targets.Keys.ToList(), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(DeployParallelism, total)) }, g =>
         {
             Work(g);
             lock (gate)
@@ -2208,7 +2247,8 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var done = (List<Row>)Store.Deployment(dep)!["targets"]!;
         var ok = done.Count(t => t["outcome"] as string is "ok" or "reboot");
         var failed = done.Count(t => t["outcome"] as string == "failed");
-        Store.AddDeploymentEvent(dep, $"Deployment finished: {status} (ok {ok}, failed {failed})");
+        var cancelled = done.Count(t => t["outcome"] as string == "cancelled");
+        Store.AddDeploymentEvent(dep, $"Deployment finished: {status} (ok {ok}, failed {failed}" + (cancelled > 0 ? $", cancelled {cancelled})" : ")"));
         Store.Log("deploy", T("log.dep_done", ("id", dep), ("status", status)));
         return new Row { ["id"] = dep, ["status"] = status, ["ok"] = ok, ["failed"] = failed };
     }

@@ -86,6 +86,12 @@ copy shows in the status bar, and you can keep working meanwhile. When you deplo
 copies it to each machine, runs it with the switches you picked (presets for the usual silent switches are there), and
 collects the exit codes and logs.
 
+While a deployment runs, the machines still waiting their turn can be cancelled (one by one, or **Cancel the queued
+ones**). This works for installers, chains and Windows updates alike. A machine that has already started (connecting,
+copying, installing) always runs to the end; cancelling never interrupts one. Cancelled machines are marked as such in
+the deployment and the activity log, together with who cancelled them, and **Repeat** runs them again later along with
+the failed ones.
+
 **Windows updates.** Once you've queried the Windows updates (**Windows updates -> Refresh**), the
 **Windows build update...** button in the package library lights up. Pick one of the builds your machines run, drop in
 the `.msu` / `.cab` from the Microsoft Update Catalog, and it's filed under that build with the KB as its name and the

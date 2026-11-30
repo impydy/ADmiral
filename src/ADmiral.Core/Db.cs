@@ -1245,6 +1245,35 @@ public sealed class Store : IDisposable
     public void SetWaitingTargets(long dep, string step, int? percent) => InTx(() =>
         Execute("UPDATE deployment_target SET step=?, percent=? WHERE deployment_id=? AND step IN ('queued', 'verifying')", step, percent, dep));
 
+    /// <summary>The steps of a computer that has not started yet: only these can be cancelled.</summary>
+    public static readonly IReadOnlyList<string> WaitingSteps = ["queued", "verifying"];
+
+    /// <summary>The worker takes <paramref name="guid"/> to start it: queued / verifying -> connecting, in one conditional
+    /// UPDATE, so a cancel (<see cref="CancelWaitingTargets"/>) and the start never both win. False = it was not waiting
+    /// any more (cancelled): it must not be started.</summary>
+    public bool ClaimTarget(long dep, string guid) => InTx(() =>
+        Execute("UPDATE deployment_target SET step='connecting', percent=NULL, started=? "
+                + "WHERE deployment_id=? AND guid=? AND step IN ('queued', 'verifying')", Db.UtcNow(), dep, guid) == 1);
+
+    /// <summary>Cancel the computers of <paramref name="dep"/> that have not started yet (all of them, or those of
+    /// <paramref name="guids"/>): outcome "cancelled". A computer the worker already took is left alone. Returns the
+    /// cancelled ones: [{guid, name}].</summary>
+    public List<Row> CancelWaitingTargets(long dep, IReadOnlyCollection<string>? guids, string error) => InTx(() =>
+    {
+        var now = Db.UtcNow();
+        var want = guids?.ToHashSet(StringComparer.Ordinal);
+        var done = new List<Row>();
+        foreach (var r in Query("SELECT guid, name FROM deployment_target WHERE deployment_id=? AND step IN ('queued', 'verifying') "
+                                + "ORDER BY name COLLATE NOCASE", dep))
+        {
+            if (want is not null && !want.Contains((string)r["guid"]!)) continue;
+            if (Execute("UPDATE deployment_target SET step='done', percent=NULL, outcome='cancelled', error=?, finished=? "
+                        + "WHERE deployment_id=? AND guid=? AND step IN ('queued', 'verifying')", error, now, dep, r["guid"]) == 1)
+                done.Add(r);
+        }
+        return done;
+    });
+
     /// <summary>The running process says it still works on <paramref name="dep"/> (see <see cref="FailInterruptedDeployments"/>).</summary>
     /// The heartbeat is written even after another instance closed the deployment as interrupted: a heartbeat that keeps
     /// coming shows the owner is alive (see <see cref="RetryBlockedByOwner"/>).
@@ -1258,7 +1287,8 @@ public sealed class Store : IDisposable
             Execute("INSERT INTO deployment_event (deployment_id, ts, name, message) VALUES (?,?,?,?)", dep, Db.UtcNow(), "",
                     $"NOTE: the deployment had already been closed ({st}); the status is computed again from the results that came in since");
         var outs = Query("SELECT outcome FROM deployment_target WHERE deployment_id=?", dep).Select(r => r["outcome"] as string).ToList();
-        var real = outs.Where(o => o is not ("unreachable" or "current")).ToList();     // these two do not count either way
+        // these do not count either way: nothing was (or needed to be) done on the computer
+        var real = outs.Where(o => o is not ("unreachable" or "current" or "cancelled")).ToList();
         var bad = real.Count(o => o is not ("ok" or "reboot"));
         var status = real.Count == 0 ? "skipped" : bad == 0 ? "done" : bad == real.Count ? "failed" : "partial";
         Execute("UPDATE deployment SET status=?, finished=? WHERE id=?", status, Db.UtcNow(), dep);
@@ -1336,9 +1366,9 @@ public sealed class Store : IDisposable
         {
             var c = by.GetValueOrDefault((long)d["id"]!) ?? [];
             d["total"] = c.Count;
-            d["queued"] = c.Count(r => (r["step"] as string) == "queued");
-            d["running"] = c.Count(r => r["step"] as string is not ("queued" or "done"));
-            foreach (var o in new[] { "ok", "reboot", "failed", "unreachable", "current" })
+            d["queued"] = c.Count(r => r["step"] as string is "queued" or "verifying");       // not started yet: can be cancelled
+            d["running"] = c.Count(r => r["step"] as string is not ("queued" or "verifying" or "done"));
+            foreach (var o in new[] { "ok", "reboot", "failed", "unreachable", "current", "cancelled" })
                 d[o] = c.Count(r => (r["outcome"] as string) == o);
             var secs = c.Select(r => (Db.ParseIso(r["started"] as string), Db.ParseIso(r["finished"] as string)))
                         .Where(p => p.Item1 is not null && p.Item2 is not null)

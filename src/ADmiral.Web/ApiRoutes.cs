@@ -356,6 +356,12 @@ public static partial class WebApp
             var r = a.RetryDeployment(id);
             return J(Obj(("id", r["id"]), ("job", r["job"])), 202);
         });
+        // cancel the computers that have not started yet: {guids: [...]} or no body / no guids = every queued one
+        app.MapPost("/api/deployments/{id:long}/cancel", async (long id, HttpContext ctx) =>
+        {
+            var b = await JsonBody.ReadOptionalAsync(ctx);
+            return J(a.CancelDeploymentTargets(id, b?.OptStrList("guids")));
+        });
         app.MapGet("/api/deployments/{id:long}/log", (long id) => J(Obj(("text", a.DeploymentLog(id)))));
         app.MapGet("/api/deployments/{id:long}", (long id) =>
             J(a.Store.Deployment(id) ?? throw new NotFound($"Deployment {id} not found")));

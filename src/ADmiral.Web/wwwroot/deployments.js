@@ -6,6 +6,11 @@
 const DP = { list: [], sel: null, detail: null, timer: null };
 const DP_STEPS = ["queued", "verifying", "connecting", "copying", "starting", "installing", "cleanup", "done"];
 const DP_PRESETS = { msi: ["/qn /norestart", "/quiet /norestart"], exe: ["/S", "/silent", "/verysilent /norestart", "/quiet /norestart", "--silent", ""] };
+// a computer in these steps has not started yet: it can still be cancelled (the server decides, atomically)
+const DP_WAITING = ["queued", "verifying"];
+const dpWaiting = (x) => DP_WAITING.includes(x.step);
+// computers a "repeat" runs again: failed, unreachable and cancelled (never touched) ones
+const dpRepeatable = (d) => d.failed + d.unreachable + (d.cancelled || 0);
 const dpExt = (p) => (p.toLowerCase().match(/\.(msi|exe)$/) || [])[1];
 
 function dpStatusChip(d) {
@@ -47,6 +52,7 @@ function dpTargetState(x) {
   if (x.outcome === "reboot") return `<span class="st-warn">${esc(t("dp.out.reboot"))}${dpCode(x)}</span>`;
   if (x.outcome === "unreachable") return `<span class="faint">${esc(t("dp.out.unreachable"))}</span>`;
   if (x.outcome === "current") return `<span class="faint">${esc(t("dp.out.current"))}</span>`;
+  if (x.outcome === "cancelled") return `<span class="faint">${icon("dst_cancel", 14)} ${esc(t("dp.out.cancelled"))}</span>`;
   if (String(x.error || "").startsWith("INTEGRITY:")) return `<span class="st-bad">${icon("block", 14)} ${esc(t("dp.out.integrity"))}</span>`;
   return `<span class="st-bad">${esc(t("dp.out.failed"))}${dpCode(x)}</span>`;
 }
@@ -75,7 +81,7 @@ function dpRows() {
   const from = dpStart(DP.from), to = dpEnd(DP.to), q = DP.q.trim().toLowerCase();
   const rows = DP.list.filter((d) => dpIn(d, from, to) && (!DP.status || d.status === DP.status)
     && (!q || [d.package_name, d.version, d.args, d.package_id, d.status].join(" ").toLowerCase().includes(q)));
-  const key = { created: (d) => d.created, package: (d) => d.package_name.toLowerCase(), total: (d) => d.total, ok: (d) => d.ok, failed: (d) => d.failed, statuses: (d) => d.failed * 1e6 + d.unreachable * 1e3 + d.reboot, avg: (d) => d.avg_seconds ?? -1 }[DP.sort.key];
+  const key = { created: (d) => d.created, package: (d) => d.package_name.toLowerCase(), total: (d) => d.total, ok: (d) => d.ok, failed: (d) => d.failed, statuses: (d) => d.failed * 1e6 + d.unreachable * 1e3 + (d.cancelled || 0) * 10 + d.reboot, avg: (d) => d.avg_seconds ?? -1 }[DP.sort.key];
   return rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * DP.sort.dir);
 }
 
@@ -140,13 +146,17 @@ function dpStatusCells(d) {
   const c = (n, ic, cls, tip) => `<span class="dst ${n ? cls : "faint"}" title="${esc(t(tip))}">${icon(ic, 14)} ${n}</span>`;
   return c(d.queued, "dst_queued", "", "dp.step.queued") + c(d.running, "dst_run", "st-run", "dp.step.installing")
     + c(d.ok, "dst_ok", "st-ok", "dp.out.ok") + c(d.reboot, "dst_warn", "st-warn", "dp.out.reboot") + c(d.failed, "dst_bad", "st-bad", "dp.out.failed")
-    + c(d.unreachable, "dst_off", "", "dp.out.unreachable") + c(d.current, "dst_same", "", "dp.out.current");
+    + c(d.unreachable, "dst_off", "", "dp.out.unreachable") + c(d.current, "dst_same", "", "dp.out.current")
+    + c(d.cancelled || 0, "dst_cancel", "", "dp.out.cancelled");
 }
 
 // set a container's HTML without losing the scroll position (the page redraws every second while deploying);
 // an unchanged HTML is not touched at all
 function dpSetHtml(el, html) {
   if (el.__html === html) return;
+  // a button pressed while the page redraws would lose its click (mouse-up on a new element): wait until released
+  if (el.__hold) { el.__pending = html; return; }
+  el.__pending = null;
   el.__html = html;
   const boxes = [el, ...el.querySelectorAll(".grid-wrap")].map((x) => [x.scrollTop, x.scrollLeft]);
   el.innerHTML = html;
@@ -176,7 +186,7 @@ async function dpShowLog(id) {
 
 async function dpRetry(id) {
   const d = DP.list.find((x) => x.id === id);
-  if (!d || !(await confirmDialog(tText("dp.retry_confirm", { n: d.failed + d.unreachable, pkg: d.package_name })))) return;
+  if (!d || !(await confirmDialog(tText("dp.retry_confirm", { n: dpRepeatable(d), pkg: d.package_name })))) return;
   const r = await guard(() => api("POST", `/api/deployments/${id}/retry`, {}));
   if (!r) return;
   DP.sel = r.id;
@@ -185,14 +195,32 @@ async function dpRetry(id) {
   dpWatch();
 }
 
+/* Cancel computers that have not started yet: guids = null cancels every waiting one. A computer that is already
+   connecting, copying or installing is never interrupted; the server refuses it (it decides atomically). */
+async function dpCancel(id, guids, name) {
+  const d = DP.detail && DP.detail.id === id ? DP.detail : null;
+  const n = guids ? guids.length : d ? d.targets.filter(dpWaiting).length : (DP.list.find((x) => x.id === id) || {}).queued || 0;
+  const text = guids && name ? tText("dp.cancel_one_confirm", { name }) : tText("dp.cancel_confirm", { n });
+  if (!(await confirmDialog(text, { title: t("dp.cancel_title"), yes: t("dp.cancel_yes"), no: t("dp.cancel_no"), safe: true }))) return;
+  const r = await guard(() => api("POST", `/api/deployments/${id}/cancel`, guids ? { guids } : {}));
+  if (!r) return dpRefresh();
+  toast(tText("dp.cancelled_n", { n: r.cancelled }));
+  await dpRefresh();
+}
+
 function drawDeployDetail() {
   const el = $("#dpdetail"), d = DP.detail;
   if (!el) return;
   if (!d) { dpSetHtml(el, ""); return; }
+  const live = d.status === "running", waiting = live ? d.targets.filter(dpWaiting).length : 0;
+  // only a computer that has not started yet gets a cancel button; a started one always runs to its end
+  const cancelBtn = (x) => live && dpWaiting(x)
+    ? ` <button class="btn dp-cancel" type="button" data-dpcancel="${esc(x.guid)}" title="${esc(t("dp.cancel_one_tip"))}">${icon("dst_cancel", 14)} ${esc(t("dp.cancel_one"))}</button>` : "";
   dpSetHtml(el, `<div class="faint" style="padding:6px 10px">${esc(tText("dp.detail", { id: d.id, file: d.kind === "chain" ? t("ch.chain") : d.file, args: d.args || "–" }))}
-    <button class="btn" data-dplog="${d.id}" style="margin-left:8px">${esc(t("dp.log.btn"))}</button></div>
+    <button class="btn" data-dplog="${d.id}" style="margin-left:8px">${esc(t("dp.log.btn"))}</button>${waiting
+      ? `<button class="btn" data-dpcancelall="${d.id}" style="margin-left:8px" title="${esc(t("dp.cancel_one_tip"))}">${icon("block", 14)} ${esc(tText("dp.cancel_all", { n: waiting }))}</button>` : ""}</div>
     <div class="grid-wrap"><table class="grid"><thead><tr><th class="rn"></th>${["computer", "state", "started", "finished", "message"].map((c) => `<th>${esc(t("dp.col." + c))}</th>`).join("")}</tr></thead><tbody>
-    ${d.targets.map((x) => `<tr><td class="rn"></td><td>${icon("computer", 16)}${esc(x.name)}</td><td>${dpTargetState(x)}</td><td>${esc(fmtDate(x.started))}</td><td>${esc(fmtDate(x.finished))}</td>
+    ${d.targets.map((x) => `<tr><td class="rn"></td><td>${icon("computer", 16)}${esc(x.name)}</td><td>${dpTargetState(x)}${cancelBtn(x)}</td><td>${esc(fmtDate(x.started))}</td><td>${esc(fmtDate(x.finished))}</td>
     <td class="${x.outcome === "failed" ? "st-bad" : "faint"}" title="${esc(x.log || "")}">${esc(x.error || (x.log ? x.log.split("\n").pop() : ""))}</td></tr>`).join("")}</tbody></table></div>`);
 }
 
@@ -354,8 +382,8 @@ async function dpNewDialog(pre) {
 
 
 function dpExport(kind) {
-  const rows = (DP.shown || dpRows()).map((d) => [fmtDate(d.created), d.package_name, d.version, d.args, d.total, d.queued, d.running, d.ok, d.reboot, d.failed, d.unreachable, d.current, d.avg_seconds ?? "", t("dp.st." + d.status)]);
-  const header = ["dp.col.last", "dp.col.deployment", "dp.col.version", "dp.col.args", "dp.col.to", "dp.step.queued", "dp.step.installing", "dp.out.ok", "dp.out.reboot", "dp.out.failed", "dp.out.unreachable", "dp.out.current", "dp.col.avg_s", "dp.col.status"].map((k) => t(k));
+  const rows = (DP.shown || dpRows()).map((d) => [fmtDate(d.created), d.package_name, d.version, d.args, d.total, d.queued, d.running, d.ok, d.reboot, d.failed, d.unreachable, d.current, d.cancelled || 0, d.avg_seconds ?? "", t("dp.st." + d.status)]);
+  const header = ["dp.col.last", "dp.col.deployment", "dp.col.version", "dp.col.args", "dp.col.to", "dp.step.queued", "dp.step.installing", "dp.out.ok", "dp.out.reboot", "dp.out.failed", "dp.out.unreachable", "dp.out.current", "dp.out.cancelled", "dp.col.avg_s", "dp.col.status"].map((k) => t(k));
   const name = `ADmiral-deployments-${DP.from}_${DP.to}`;
   if (kind === "csv") return saveText(name + ".csv", csvText(header, rows));
   return guard(async () => {
@@ -410,7 +438,28 @@ function renderDeploymentsPage(el) {
     DP.sel = Number(tr.dataset.dp);
     dpRefresh().then(() => DP.list.some((d) => d.status === "running") && dpWatch());
   });
-  $("#dpdetail").addEventListener("click", (e) => { const b = e.target.closest("[data-dplog]"); if (b) dpShowLog(Number(b.dataset.dplog)); });
+  for (const box of [$("#dpgrid"), $("#dpdetail")]) {
+    box.addEventListener("pointerdown", () => { box.__hold = true; });
+    const release = () => setTimeout(() => {                  // after the click event of this press
+      box.__hold = false;
+      if (box.__pending != null) dpSetHtml(box, box.__pending);
+    }, 0);
+    box.addEventListener("pointerup", release);
+    box.addEventListener("pointercancel", release);
+    box.addEventListener("pointerleave", release);
+  }
+  $("#dpdetail").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dplog]");
+    if (b) return dpShowLog(Number(b.dataset.dplog));
+    const d = DP.detail;
+    if (!d) return;
+    if (e.target.closest("[data-dpcancelall]")) return dpCancel(d.id, null);
+    const one = e.target.closest("[data-dpcancel]");
+    if (one) {
+      const x = d.targets.find((y) => y.guid === one.dataset.dpcancel);
+      if (x) dpCancel(d.id, [x.guid], x.name);
+    }
+  });
   $("#dpgrid").addEventListener("contextmenu", (e) => {
     const tr = e.target.closest("tr[data-dp]");
     if (!tr) return;
@@ -420,7 +469,8 @@ function renderDeploymentsPage(el) {
     DP.sel = id;
     dpRefresh();
     showMenu([
-      { label: tText("dp.retry", { n: d.failed + d.unreachable }), icon: "rocket", disabled: d.status === "running" || !(d.failed + d.unreachable), action: () => dpRetry(id) },
+      { label: tText("dp.retry", { n: dpRepeatable(d) }), icon: "rocket", disabled: d.status === "running" || !dpRepeatable(d), action: () => dpRetry(id) },
+      { label: tText("dp.cancel_all", { n: d.queued }), icon: "block", disabled: d.status !== "running" || !d.queued, action: () => dpCancel(id, null) },
       { label: t("dp.log.btn"), action: () => dpShowLog(id) },
     ], e.clientX, e.clientY);
   });

@@ -445,6 +445,7 @@ table.grid th.ts-th:hover { background: var(--head-hover); }
 .vstatus { padding: 0 0 6px; }
 
 .dp-code { cursor: help; border-bottom: 1px dotted currentColor; }
+.dp-cancel { margin-left: 8px; padding: 0 6px; min-height: 0; line-height: 1.6; font-size: 12px; vertical-align: middle; }
 
 /* ---------------------------------------------------------------- deployments dashboard */
 .dcards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 0 0 8px; }
