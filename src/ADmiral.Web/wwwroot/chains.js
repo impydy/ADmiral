@@ -21,7 +21,7 @@ const chFileLabel = (f) => f.pkg.kind === "winupdate"
   : `${f.path.split("/").pop()} (${f.version || "–"})`;
 
 const chDefaults = (type, p) => {
-  const files = chFiles(p), inst = files.find((f) => chIsInstaller(f.path)), any = files[0];
+  const files = chFiles(p), inst = files.find((f) => chIsInstaller(f.path) && f.kind !== "secret"), any = files[0];
   return { install: { type, file: inst?.path || "", args: inst && dpExt(inst.path) ? DP_PRESETS[dpExt(inst.path)][0] : undefined }, copy: { type, file: any?.path || "", path: "C:\\ProgramData\\" },
     delete: { type, path: "C:\\" }, scan: { type }, reboot: { type, seconds: 30, wait: true }, shutdown: { type, seconds: 30 }, wol: { type, seconds: 300 },
     wait: { type, seconds: 60 }, message: { type, text: "", seconds: 300 }, powershell: { type, script: "" }, cmd: { type, script: "" } }[type];
@@ -53,11 +53,12 @@ function chStepsDialog(id) {
   if (!p) return;
   const steps = (p.steps || []).map((s) => ({ ...s }));
   const files = chFiles(p);
+  const chFileKind = (path) => files.find((f) => f.path === path)?.kind;
   // the files grouped by library package; install offers installers and Windows updates only
   const fileOpts = (cur, onlyInst) => {
     const groups = new Map();
     for (const f of files) {
-      if (onlyInst && !chIsInstaller(f.path)) continue;
+      if (onlyInst && (!chIsInstaller(f.path) || f.kind === "secret")) continue;
       const k = f.pkg.kind === "winupdate" ? `${t("pk.wu.section")} – ${pkBuildNum(f.pkg.os_build)}` : f.pkg.name;
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(f);
@@ -74,7 +75,18 @@ function chStepsDialog(id) {
     switch (s.type) {
       case "install": return `<select data-si="${i}" data-sk="file">${fileOpts(s.file, true)}</select>`
         + (pkIsWuFile(s.file) ? `<span class="faint">${esc(t("ch.wu_hint"))}</span>` : inp("args", t("dp.args"), 'class="mono"'));
-      case "copy": return `<select data-si="${i}" data-sk="file">${fileOpts(s.file, false)}</select>${inp("path", t("ch.dest"), 'class="mono"')}`;
+      case "copy": {
+        const secret = chFileKind(s.file) === "secret";
+        if (secret) s.acl = "admins";                                  // the server refuses anything else for a secret file
+        const admins = secret || s.acl === "admins";
+        const chk = (k, on, label, tip = "", dis = false) => `<label class="chk"${tip ? ` title="${esc(t(tip))}"` : ""}><input type="checkbox" data-si="${i}" data-sk="${k}" ${on ? "checked" : ""} ${dis ? "disabled" : ""}> ${esc(t(label))}</label>`;
+        return `<select data-si="${i}" data-sk="file">${fileOpts(s.file, false)}</select>${inp("path", t("ch.dest"), 'class="mono"')}
+          <select data-si="${i}" data-sk="acl" title="${esc(t("ch.acl_tip"))}" style="flex:0 1 auto">${["inherit", "admins"].map((v) => `<option value="${v}" ${(admins ? "admins" : "inherit") === v ? "selected" : ""} ${secret && v === "inherit" ? "disabled" : ""}>${esc(t("ch.acl." + v))}</option>`).join("")}</select>
+          ${admins ? inp("reader", t("ch.reader"), 'class="mono" style="flex:0 1 200px"') : ""}
+          ${chk("overwrite", s.overwrite !== false, "ch.overwrite")}${chk("backup", s.backup === true && s.overwrite !== false, "ch.backup", "ch.backup_tip", s.overwrite === false)}
+          ${chk("system_path", s.system_path === true, "ch.system_path", "ch.system_path_tip")}
+          <span class="faint" style="flex-basis:100%">${esc(t(secret ? "ch.copy_secret_hint" : "ch.copy_hint"))}</span>`;
+      }
       case "delete": return inp("path", t("ch.del_path"), 'class="mono"');
       case "reboot": return `<label class="chk">${t("ch.delay")} ${num(i, "seconds", s.seconds ?? 30, 15, 3600)} s</label>
         <label class="chk"><input type="checkbox" data-si="${i}" data-sk="wait" ${s.wait !== false ? "checked" : ""}> ${esc(t("ch.wait_back"))}</label>${pmsg(i)}`;
@@ -114,6 +126,12 @@ function chStepsDialog(id) {
     if (si === undefined) return;
     const s = steps[Number(si)];
     s[sk] = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? Number(e.target.value) : e.target.value;
+    if (s.type === "copy" && e.type === "change" && (sk === "file" || sk === "acl" || sk === "overwrite")) {
+      if (chFileKind(s.file) === "secret") s.acl = "admins";
+      if (s.acl !== "admins") delete s.reader;
+      draw();
+      return;
+    }
     if (sk === "file" && s.type === "install" && e.type === "change") {
       const ext = dpExt(s.file || "");
       if (ext) s.args = DP_PRESETS[ext][0];

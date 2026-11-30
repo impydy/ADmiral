@@ -255,7 +255,8 @@ public static partial class WebApp
             // kind=winupdate: a Windows update for one build (os_build, kb, version = the build version it brings, digest)
             using var up = QueryStr(ctx, "kind", "") == "winupdate"
                 ? a.UploadWinUpdate(QueryStr(ctx, "os_build"), QueryStr(ctx, "kb"), QueryStr(ctx, "version"), name, QueryStr(ctx, "digest", ""))
-                : a.UploadPackage(id, name, QueryStr(ctx, "version", ""), QueryStr(ctx, "title", ""), QueryStr(ctx, "sha256", ""));
+                : a.UploadPackage(id, name, QueryStr(ctx, "version", ""), QueryStr(ctx, "title", ""), QueryStr(ctx, "sha256", ""),
+                                secret: QueryStr(ctx, "secret", "") == "1");
             var buf = new byte[256 * 1024];
             try
             {

@@ -14,12 +14,13 @@ internal sealed class ServiceFixture : IDisposable
     public AdmiralService App { get; }
     public DemoDirectory Directory { get; }
 
-    public ServiceFixture(bool editable = false, Settings? settings = null, HttpMessageHandler? syncHandler = null, Store? store = null)
+    public ServiceFixture(bool editable = false, Settings? settings = null, HttpMessageHandler? syncHandler = null, Store? store = null,
+                          SecretStore? secrets = null)
     {
         Directory = new DemoDirectory();
         settings ??= new Settings { Mode = "demo", DbPath = ":memory:", Language = "en" };
         App = new AdmiralService(settings, store ?? new Store(":memory:"), Directory,
-                                 configPath: editable ? Temp.File("admiral.toml") : null,
+                                 configPath: editable ? Temp.File("admiral.toml") : null, secrets: secrets,
                                  syncHandler: syncHandler, applyProcessSettings: false)
         {
             DemoDelayScale = 0,

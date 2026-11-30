@@ -73,7 +73,7 @@ async function pkUpload(files, meta) {
     for (const [i, f] of files.entries()) {
       const q = new URLSearchParams(meta.kind === "winupdate"
         ? { id: meta.id, name: f.name, kind: "winupdate", os_build: meta.os_build, kb: meta.kb, version: meta.version, digest: meta.digest || "" }
-        : { id: meta.id, name: f.name, version: meta.version || "", title: meta.title || "", sha256: meta.sha256 || "" });
+        : { id: meta.id, name: f.name, version: meta.version || "", title: meta.title || "", sha256: meta.sha256 || "", ...(meta.secret ? { secret: "1" } : {}) });
       await pkSend(f, q, i + 1, files.length);
       done++;
     }
@@ -104,17 +104,20 @@ function pkMetaDialog(files, existing) {
       <label>${esc(t("pk.meta.name"))}<input id="pkm-title" type="text" style="width:100%" value="${esc(init.title)}"></label>
       <label style="display:block;margin-top:8px">${esc(t("pk.meta.ver"))}<input id="pkm-ver" type="text" style="width:100%" value="${esc(init.version)}"></label>
       <label style="display:block;margin-top:8px">${esc(t("pk.meta.sha"))}<input id="pkm-sha" type="text" style="width:100%" class="mono" ${files.length > 1 ? "disabled" : ""} placeholder="${esc(files.length > 1 ? t("pk.meta.sha_multi") : "")}"></label>
+      <label class="chk" style="display:flex;margin-top:8px"><input id="pkm-secret" type="checkbox"> ${esc(t("pk.meta.secret"))}</label>
+      <div class="faint" id="pkm-secret-hint" hidden>${esc(t("pk.meta.secret_hint"))}</div>
       <div class="faint" style="margin-top:8px">${esc(t("pk.meta.hint"))}</div></div>
       <div class="dlg-foot"><button class="btn" data-no type="button">${esc(t("d.cancel"))}</button>
       <button class="btn primary" data-yes type="button">${esc(t("pk.meta.ok"))}</button></div></div>`;
     const done = (v) => { layer.remove(); resolve(v); };
+    layer.querySelector("#pkm-secret").onchange = (e) => (layer.querySelector("#pkm-secret-hint").hidden = !e.target.checked);
     layer.querySelector("[data-no]").onclick = () => done(null);
     layer.querySelector("[data-yes]").onclick = () => {
       const title = layer.querySelector("#pkm-title").value.trim();
       if (!title) return layer.querySelector("#pkm-title").focus();
       const sha = layer.querySelector("#pkm-sha").value.trim().toLowerCase();
       if (sha && !/^[0-9a-f]{64}$/.test(sha)) return layer.querySelector("#pkm-sha").focus();
-      done({ sha256: sha, id: existing ? existing.id : pkFreeId("Manual", title), title, version: layer.querySelector("#pkm-ver").value.trim() });
+      done({ sha256: sha, id: existing ? existing.id : pkFreeId("Manual", title), title, version: layer.querySelector("#pkm-ver").value.trim(), secret: layer.querySelector("#pkm-secret").checked });
     };
     layer.addEventListener("keydown", (e) => {
       if (e.key === "Escape") done(null);
@@ -298,7 +301,9 @@ async function pkCatalog(id, file, auto = false) {
 function pkFilesRow(p) {
   const wu = p.kind === "winupdate";
   const rows = [...p.files].sort((a, b) => (b.added || "").localeCompare(a.added || "")).map((f) => {
-    const src = f.vendor_checked
+    const src = f.kind === "secret"
+      ? `<span class="chip" title="${esc(t("pk.secret_tip"))}">${esc(t("pk.secret"))}</span>`
+      : f.vendor_checked
       ? `<span class="st-ok" title="${esc(f.catalog_title || "")}">${esc(t(f.hash_source === "catalog" ? "pk.src.catalog" : "pk.st.src"))}</span>`
       : wu ? `${f.hash_source === "catalog-name" ? `<span class="faint">${esc(t("pk.src.name"))}</span> ` : ""}<button class="btn" data-pkact="catalog" data-id="${esc(p.id)}" data-file="${esc(f.path)}" title="${esc(t("pk.wu.cat_tip"))}">${esc(t("pk.wu.cat_btn"))}</button>
              <button class="btn" data-pkact="vendor" data-id="${esc(p.id)}" data-file="${esc(f.path)}">${esc(t("pk.wu.hash_btn"))}</button>`

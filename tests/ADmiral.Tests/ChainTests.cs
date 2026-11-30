@@ -30,7 +30,7 @@ public sealed class ChainTests : IDisposable
         var steps = Chain.ValidateSteps(Entry(),
         [
             new PackageStep { Type = "Install", File = "Acme.Kit/1.0/setup.msi", Args = "/qn", Script = "ignored" },
-            new PackageStep { Type = "copy", File = "Acme.Kit/1.0/app.cfg", Path = @"C:\ProgramData\Acme\" },
+            new PackageStep { Type = "copy", File = "Acme.Kit/1.0/app.cfg", Path = @"C:\ProgramData\Acme\", Reader = "CORP\\svc", Backup = true },
             new PackageStep { Type = "delete", Path = @"C:\ProgramData\Acme\old.cfg", ContinueOnError = true },
             new PackageStep { Type = "reboot", Seconds = 1 },
             new PackageStep { Type = "shutdown" },
@@ -42,6 +42,9 @@ public sealed class ChainTests : IDisposable
         Assert.Equal(["install", "copy", "delete", "reboot", "shutdown", "wol", "powershell", "cmd", "scan"], steps.Select(s => s.Type));
         Assert.Null(steps[0].Script);                                     // fields of other types are dropped
         Assert.Equal(@"C:\ProgramData\Acme", steps[1].Path);
+        Assert.Null(steps[1].Acl);                                       // the folder's permissions: no reader
+        Assert.Null(steps[1].Reader);
+        Assert.True(steps[1].Backup);
         Assert.True(steps[2].ContinueOnError);
         Assert.Equal(Chain.MinPowerDelay, steps[3].Seconds);              // never so short the result cannot be written
         Assert.True(steps[3].Wait);
@@ -100,6 +103,181 @@ public sealed class ChainTests : IDisposable
         Assert.False(DesktopLogic.IsAllowedExternalUrl("https://nvd.nist.gov.evil.example/", out _));
     }
 
+    private static PackageEntry SecretEntry()
+    {
+        var e = Entry();
+        e.Files.Add(new PackageFile { Path = "Acme.Kit/1.0/license.key", Sha256 = new string('d', 64), Kind = "secret", StoredSha256 = new string('e', 64) });
+        return e;
+    }
+
+    private static PackageStep CopyStep(string? path = @"{ProgramFiles}\Acme", string file = "Acme.Kit/1.0/app.cfg", string? acl = null,
+                                        string? reader = null, bool? overwrite = null, bool? backup = null, bool? system = null) =>
+        Chain.ValidateSteps(SecretEntry(), [new PackageStep
+        {
+            Type = "copy", File = file, Path = path, Acl = acl, Reader = reader, Overwrite = overwrite, Backup = backup, SystemPath = system,
+        }])[0];
+
+    [Fact]
+    public void CopyOptionsAreCheckedAndCleaned()
+    {
+        var s = CopyStep(acl: " Admins ", reader: "CORP\\svc-app$", overwrite: true, backup: true);
+        Assert.Equal("admins", s.Acl);
+        Assert.Equal("CORP\\svc-app$", s.Reader);
+        Assert.Null(s.Overwrite);                                       // the default (replace) is not stored
+        Assert.True(s.Backup);
+        Assert.Equal(@"{ProgramFiles}\Acme", s.Path);
+        Assert.Equal("S-1-5-21-1-2-3-1105", CopyStep(acl: "admins", reader: "s-1-5-21-1-2-3-1105").Reader);
+        // keeping an existing file: nothing is replaced, so there is nothing to back up
+        var keep = CopyStep(overwrite: false, backup: true);
+        Assert.False(keep.Overwrite);
+        Assert.Null(keep.Backup);
+        Assert.Contains("administrators only + read: CORP\\svc", Chain.Describe(CopyStep(acl: "admins", reader: "CORP\\svc")));
+        Assert.Equal(new Chain.CopyOptions(true, "CORP\\svc", true, true, false), Chain.CopyOptions.Of(CopyStep(acl: "admins", reader: "CORP\\svc", backup: true)));
+        Assert.Equal(new Chain.CopyOptions(), Chain.CopyOptions.Of(CopyStep(reader: "CORP\\svc")));
+    }
+
+    [Theory]
+    [InlineData("Everyone")]
+    [InlineData("BUILTIN\\Users")]
+    [InlineData("CORP\\Domain Users")]
+    [InlineData("NT AUTHORITY\\Authenticated Users")]
+    [InlineData("S-1-1-0")]
+    [InlineData("s-1-5-11")]
+    [InlineData("S-1-5-32-545")]
+    [InlineData("S-1-5-21-1-2-3-513")]
+    [InlineData("S-1-5-21-1-2-3-515")]
+    [InlineData("CORP\\a;b")]
+    [InlineData("a\\b\\c")]
+    [InlineData("'; whoami")]
+    public void BroadOrOddReadersAreRefused(string reader) =>
+        Assert.ThrowsAny<ArgumentException>(() => CopyStep(acl: "admins", reader: reader));
+
+    [Fact]
+    public void SecretFilesAreOnlyCopiedForAdministrators()
+    {
+        Assert.ThrowsAny<ArgumentException>(() => CopyStep(file: "Acme.Kit/1.0/license.key"));
+        Assert.ThrowsAny<ArgumentException>(() => CopyStep(file: "Acme.Kit/1.0/license.key", acl: "inherit"));
+        Assert.Equal("admins", CopyStep(file: "Acme.Kit/1.0/license.key", acl: "admins").Acl);
+        Assert.ThrowsAny<ArgumentException>(() => CopyStep(acl: "everyone"));
+        // a secret file is never run as an installer
+        var e = SecretEntry();
+        e.Files.Add(new PackageFile { Path = "Acme.Kit/1.0/tool.exe", Sha256 = new string('f', 64), Kind = "secret" });
+        Assert.ThrowsAny<ArgumentException>(() => Chain.ValidateSteps(e, [new PackageStep { Type = "install", File = "Acme.Kit/1.0/tool.exe" }]));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Windows\System32")]
+    [InlineData(@"d:\windows")]
+    [InlineData(@"C:\Users\Public\Desktop")]
+    public void SystemFoldersNeedTheStepsPermission(string path)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => CopyStep(path));
+        Assert.Equal(path, CopyStep(path, system: true).Path);
+        Assert.True(CopyStep(path, system: true).SystemPath);
+    }
+
+    [Theory]
+    [InlineData(@"{programdata}\Acme\", @"{ProgramData}\Acme")]
+    [InlineData(@"{ProgramFilesX86}\Acme\Conf", @"{ProgramFilesX86}\Acme\Conf")]
+    public void FolderTokensAreAccepted(string path, string want) => Assert.Equal(want, Chain.ValidLocalPath(path));
+
+    [Theory]
+    [InlineData(@"{ProgramFiles}")]                                      // not the folder itself: one below it
+    [InlineData(@"{ProgramFiles}\")]
+    [InlineData(@"{ProgramFiles}Acme")]
+    [InlineData(@"{SystemRoot}\Acme")]
+    [InlineData(@"{ProgramFiles}\..\Windows")]
+    [InlineData(@"{ProgramFiles}\a\*")]
+    [InlineData(@"{ProgramFiles")]
+    [InlineData(@"C:\{ProgramFiles}\a:b")]
+    public void BadFolderTokensAreRefused(string path) => Assert.ThrowsAny<ArgumentException>(() => Chain.ValidLocalPath(path));
+
+    [Fact]
+    public void CopyScriptNeverWritesThroughAnExistingName()
+    {
+        var sha = new string('c', 64);
+        var plain = Chain.CopyScript(@"C:\run\f.bin", @"{ProgramData}\Acme", "app.cfg", sha, new Chain.CopyOptions(), "r", "o", "t");
+        Assert.Contains("Open-Dir $dir $true", plain);
+        Assert.Contains("[IO.FileMode]::CreateNew", plain);
+        Assert.Contains("[IO.File]::Move($part, $dest)", plain);
+        Assert.Contains("$adminsOnly = $false", plain);
+        var body = plain[..plain.IndexOf("} catch { $err", StringComparison.Ordinal)];       // the step, without the result frame
+        Assert.DoesNotContain("Copy-Item", body);
+        Assert.DoesNotContain("Move-Item", body);
+        Assert.DoesNotContain("-Force -Destination", body);
+        var locked = Chain.CopyScript(@"C:\run\f.bin", @"C:\Acme", "k.key", sha, new Chain.CopyOptions(true, "S-1-5-21-1-2-3-1105", false, false, true), "r", "o", "t");
+        Assert.Contains("$adminsOnly = $true", locked);
+        Assert.Contains("$overwrite = $false", locked);
+        Assert.Contains("$systemOk = $true", locked);
+        Assert.Contains("SetAccessRuleProtection($true, $false)", locked);
+        foreach (var sid in Chain.BroadSids) Assert.Contains($"'{sid}'", locked);    // the computer checks the resolved reader too
+    }
+
+    [PwshFact]
+    public void CopyAndDeleteScriptsParseInWindowsPowerShell()
+    {
+        var sha = new string('c', 64);
+        var scripts = new[]
+        {
+            Chain.CopyScript(@"C:\run\f.bin", @"{ProgramFiles}\Acme", "app.cfg", sha, new Chain.CopyOptions(), "r", "o", "t"),
+            Chain.CopyScript(@"C:\run\f.bin", @"C:\Acme", "it's.key", sha, new Chain.CopyOptions(true, "CORP\\svc", true, true, false), "r", "o", "t"),
+            Chain.CopyScript(@"C:\run\f.bin", @"C:\Acme", "a.ini", sha, new Chain.CopyOptions(Overwrite: false), "r", "o", "t"),
+            Chain.DeleteScript(@"{ProgramData}\Acme\old.cfg", "r", "o", "t"),
+        };
+        foreach (var s in scripts)
+        {
+            Assert.Equal("", PowerShellTests.ParseErrors(s));
+            Assert.Equal("", PowerShellTests.Ps7Syntax(s));                  // Windows PowerShell 5.1 runs it
+        }
+    }
+
+    [PwshFact]
+    public void FolderTokensResolveOnTheComputer()
+    {
+        var (code, stdout, stderr, _) = Pwsh.Run(Chain.FolderGuard() + "\n" + """
+            $env:ProgramW6432 = 'C:\Program Files'; ${env:ProgramFiles(x86)} = 'C:\Program Files (x86)'; $env:ProgramData = 'C:\ProgramData'
+            Resolve-Dir '{ProgramFiles}\Acme'
+            Resolve-Dir '{ProgramFilesX86}\Acme\'
+            Resolve-Dir '{PROGRAMDATA}\Acme'
+            Resolve-Dir 'D:\Data'
+            foreach ($bad in @('{Temp}\x', 'C:\a\..\Windows', 'C:\a\.\b', '\\server\share', 'relative')) {
+              try { Resolve-Dir $bad; 'ACCEPTED ' + $bad } catch { 'refused' }
+            }
+            Test-AdminSid 'S-1-5-18'; Test-AdminSid 'S-1-5-21-1-2-3-512'; Test-AdminSid 'S-1-5-32-545'; Test-AdminSid 'S-1-5-21-1-2-3-1105'
+            """);
+        Assert.True(code == 0, stdout + stderr);
+        Assert.Equal(
+            [@"C:\Program Files\Acme", @"C:\Program Files (x86)\Acme", @"C:\ProgramData\Acme", @"D:\Data",
+             "refused", "refused", "refused", "refused", "refused", "True", "True", "False", "False"],
+            stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    [Fact]
+    public void SecretFilesAreCopiedInDemoOnlyForAdministrators()
+    {
+        using var f = new ServiceFixture(secrets: new SecretStore(null, new PackagesTests.XorProtector()));
+        var app = f.App;
+        app.FullScan();
+        app.Settings.Packages.Folder = f.Temp.File("pk");
+        using (var up = app.UploadPackage("Acme.Kit", "license.key", "1.0", "Acme Kit", secret: true))
+        {
+            up.Write("top secret"u8);
+            up.Commit();
+        }
+        var key = app.Library().Get("Acme.Kit")!.Files[0];
+        Assert.Equal("secret", key.Kind);
+        Assert.ThrowsAny<ArgumentException>(() => app.PackageSetSteps("Acme.Kit", [new PackageStep { Type = "copy", File = key.Path, Path = @"{ProgramData}\Acme" }]));
+        app.PackageSetSteps("Acme.Kit", [new PackageStep { Type = "copy", File = key.Path, Path = @"{ProgramData}\Acme", Acl = "admins", Reader = "CORP\\svc" }]);
+        var names = app.Computers().Where(c => c["online"] is true).Take(2).Select(c => (string)c["name"]!).ToList();
+        var r = app.StartChainDeployment("Acme.Kit", names);
+        Assert.Equal("done", f.WaitJob(((JobInfo)r["job"]!).Id).Status);
+        var log = app.DeploymentLog((long)r["id"]!);
+        Assert.Contains("secret: stored encrypted", log);
+        Assert.Contains("administrators only + read: CORP\\svc", log);
+        Assert.Contains($"Checked: {key.Path} matches its registered SHA-256", log);   // the encrypted file, checked before sending
+        Assert.DoesNotContain("top secret", log);
+    }
+
     [Fact]
     public void TooManyStepsAreRefused() =>
         Assert.ThrowsAny<ArgumentException>(() => Chain.ValidateSteps(Entry(), Enumerable.Range(0, Chain.MaxSteps + 1).Select(_ => new PackageStep { Type = "scan" })));
@@ -124,9 +302,11 @@ public sealed class ChainTests : IDisposable
     {
         var evil = @"C:\Data\it's ‘x’";
         var del = Chain.DeleteScript(evil, "r", "o", "t");
-        Assert.Contains("'C:\\Data\\it''s ‘‘x’’'", del);
-        var copy = Chain.CopyScript("src", evil, "a'b.cfg", new string('c', 64), "r", "o", "t");
-        Assert.Contains("'C:\\Data\\it''s ‘‘x’’\\a''b.cfg'", copy);
+        Assert.Contains("Resolve-Dir 'C:\\Data\\it''s ‘‘x’’'", del);
+        var copy = Chain.CopyScript("src", evil, "a'b.cfg", new string('c', 64), new Chain.CopyOptions(Reader: "CORP\\o'brien"), "r", "o", "t");
+        Assert.Contains("Resolve-Dir 'C:\\Data\\it''s ‘‘x’’'", copy);
+        Assert.Contains("$name = 'a''b.cfg'", copy);
+        Assert.Contains("$reader = 'CORP\\o''brien'", copy);
         Assert.Contains("Get-FileHash", copy);
         Assert.Contains("& cmd.exe /d /c 'C:\\run\\u.cmd'", Chain.ScriptRunner("cmd", @"C:\run\u.cmd", "r", "o", "t"));
         Assert.Contains("-File 'C:\\run\\u.ps1'", Chain.ScriptRunner("powershell", @"C:\run\u.ps1", "r", "o", "t"));

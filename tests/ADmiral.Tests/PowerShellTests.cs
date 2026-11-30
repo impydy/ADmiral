@@ -110,7 +110,7 @@ function net { @('Alias name     Administrators', 'Comment        Administrators
         Assert.True(code == 0, stdout + stderr);
     }
 
-    private static string ParseErrors(string code) => Pwsh.Run($$"""
+    internal static string ParseErrors(string code) => Pwsh.Run($$"""
         $errs = $null; $tokens = $null
         $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{Convert.ToBase64String(Encoding.UTF8.GetBytes(code))}}'))
         [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$tokens, [ref]$errs)
@@ -118,7 +118,7 @@ function net { @('Alias name     Administrators', 'Comment        Administrators
         """).Stdout.Trim();
 
     /// <summary>Windows ships Windows PowerShell 5.1: no ?:, ??, ??=, ?., &amp;&amp;, || allowed.</summary>
-    private static string Ps7Syntax(string code) => Pwsh.Run($$"""
+    internal static string Ps7Syntax(string code) => Pwsh.Run($$"""
         $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{Convert.ToBase64String(Encoding.UTF8.GetBytes(code))}}'))
         $ast = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$null)
         $bad = $ast.FindAll({ param($n)

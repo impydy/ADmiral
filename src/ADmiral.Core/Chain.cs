@@ -49,22 +49,78 @@ public static partial class Chain
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
+    /// <summary>Folders a path may start with instead of a drive letter; the computer resolves them (64-bit Program Files,
+    /// the 32-bit one - the same folder on 32-bit Windows - and ProgramData).</summary>
+    public static readonly IReadOnlyList<string> PathTokens = ["{ProgramFiles}", "{ProgramFilesX86}", "{ProgramData}"];
+
     /// <summary>A checked absolute local path on the target (copy destination / file to delete); <paramref name="minDepth"/>
-    /// folders deep at least, so a drive root or a top folder cannot be named by mistake.</summary>
+    /// folders deep at least, so a drive root or a top folder cannot be named by mistake. It may start with one of
+    /// <see cref="PathTokens"/> (it counts as one folder, and at least one more must follow it).</summary>
     public static string ValidLocalPath(string? path, int minDepth = 1)
     {
         var p = (path ?? "").Trim().TrimEnd('\\');
+        string token = "", shapePath = p;
+        if (p.StartsWith('{'))
+        {
+            var end = p.IndexOf('}');
+            token = end > 0 ? PathTokens.FirstOrDefault(t => string.Equals(t, p[..(end + 1)], StringComparison.OrdinalIgnoreCase)) ?? "" : "";
+            var rest = end > 0 ? p[(end + 1)..] : "";
+            if (token.Length == 0 || !rest.StartsWith('\\') || rest.Length < 2)
+                throw new ArgumentException(I18n.T("err.chain_path", ("path", path ?? "")));
+            shapePath = @"C:\T" + rest;
+            p = token + rest;
+            minDepth = Math.Max(minDepth, 2);
+        }
         bool shape;
-        try { shape = p.Length is >= 3 and <= 240 && LocalPathRe().IsMatch(p); }
+        try { shape = shapePath.Length is >= 3 and <= 240 && LocalPathRe().IsMatch(shapePath); }
         catch (RegexMatchTimeoutException) { shape = false; }
         if (!shape) throw new ArgumentException(I18n.T("err.chain_path", ("path", path ?? "")));
-        var parts = p[3..].Split('\\');
+        var parts = shapePath[3..].Split('\\');
         // no empty, "." / ".." or blank segment, no segment Windows would silently trim (trailing dot / space), no device name
         if (parts.Any(s => s.Trim().Trim('.').Length == 0 || s != s.TrimEnd('.', ' ') || s != s.TrimStart(' ')
                            || DeviceNames.Contains(s.Split('.')[0].Trim()))
             || parts.Length < minDepth)
             throw new ArgumentException(I18n.T("err.chain_path", ("path", path ?? "")));
         return p;
+    }
+
+    /// <summary>A literal path into the Windows folder or the user profiles (X:\Windows, X:\Users). The computer checks
+    /// again with its own folders (another drive, another profile folder).</summary>
+    public static bool IsSystemPath(string path)
+    {
+        if (path.Length < 4 || path[1] != ':') return false;
+        var first = path[3..].Split('\\')[0];
+        return first.Equals("Windows", StringComparison.OrdinalIgnoreCase) || first.Equals("Users", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [GeneratedRegex(@"^(?:S-1-[0-9]{1,10}(?:-[0-9]{1,10}){1,14}|(?:[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\\)?[A-Za-z0-9][A-Za-z0-9 ._$-]{0,63})$")]
+    private static partial Regex ReaderRe();
+
+    /// <summary>Accounts and groups that cover (nearly) everybody: never a reader of a restricted file. The computer checks
+    /// the resolved SID again (names are translated there, in any language).</summary>
+    public static readonly IReadOnlyList<string> BroadSids =
+    [
+        "S-1-1-0", "S-1-2-0", "S-1-2-1", "S-1-5-1", "S-1-5-2", "S-1-5-4", "S-1-5-7", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546", "S-1-15-2-1",
+    ];
+
+    private static readonly HashSet<string> BroadNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Everyone", "Users", "Authenticated Users", "Guests", "Interactive", "Domain Users", "Domain Guests", "Domain Computers", "Anonymous Logon",
+    };
+
+    /// <summary>The extra reader of a copy with acl "admins": DOMAIN\name, name or a SID; never a group of (nearly) everybody.</summary>
+    public static string? ValidReader(string? reader)
+    {
+        var r = (reader ?? "").Trim();
+        if (r.Length == 0) return null;
+        bool shape;
+        try { shape = ReaderRe().IsMatch(r); }
+        catch (RegexMatchTimeoutException) { shape = false; }
+        var bare = r[(r.LastIndexOf('\\') + 1)..];
+        if (!shape || BroadSids.Contains(r.ToUpperInvariant()) || BroadNames.Contains(bare)
+            || Regex.IsMatch(r, @"^S-1-5-21-\d+-\d+-\d+-51[345]$", RegexOptions.IgnoreCase))
+            throw new ArgumentException(I18n.T("err.chain_reader", ("reader", r)));
+        return r.StartsWith("s-", StringComparison.Ordinal) ? r.ToUpperInvariant() : r;
     }
 
     private static string ValidScript(string? script)
@@ -143,6 +199,7 @@ public static partial class Chain
         {
             case "install":
                 var inst = File();
+                if (inst.Kind == "secret") throw new ArgumentException(I18n.T("err.dep_file"));
                 c.File = inst.Path;
                 if (WinUpdate.IsUpdateFile(inst.Path)) break;                    // a Windows update: no switches
                 if (Deploy.InstallerKind(inst.Path) is null) throw new ArgumentException(I18n.T("err.dep_file"));
@@ -150,8 +207,19 @@ public static partial class Chain
                 catch (DeployError exc) { throw new ArgumentException(exc.Message, exc); }
                 break;
             case "copy":
-                c.File = File().Path;
+                var cf = File();
+                c.File = cf.Path;
                 c.Path = ValidLocalPath(s.Path);
+                c.SystemPath = s.SystemPath == true ? true : null;
+                if (c.SystemPath != true && IsSystemPath(c.Path)) throw new ArgumentException(I18n.T("err.chain_syspath", ("path", c.Path)));
+                var acl = string.IsNullOrWhiteSpace(s.Acl) ? "inherit" : s.Acl.Trim().ToLowerInvariant();
+                if (acl is not ("inherit" or "admins")) throw new ArgumentException($"unknown access setting '{s.Acl}'");
+                // a key / password file is never left readable by everybody through the folder's permissions
+                if (cf.Kind == "secret" && acl != "admins") throw new ArgumentException(I18n.T("err.chain_secret_acl"));
+                c.Acl = acl == "admins" ? acl : null;
+                c.Reader = acl == "admins" ? ValidReader(s.Reader) : null;
+                c.Overwrite = s.Overwrite == false ? false : null;
+                c.Backup = s.Backup == true && c.Overwrite != false ? true : null;
                 break;
             case "delete":
                 c.Path = ValidLocalPath(s.Path, minDepth: 2);
@@ -187,7 +255,10 @@ public static partial class Chain
                      + (WinUpdate.IsUpdateFile(s.File) ? " (Windows update, DISM)" : ""),
         "wait" => $"wait {s.Seconds}s",
         "message" => $"message to the logged-on users ({s.Seconds}s): {FirstLine(s.Text)}",
-        "copy" => $"copy {System.IO.Path.GetFileName(s.File)} -> {s.Path}",
+        "copy" => $"copy {System.IO.Path.GetFileName(s.File)} -> {s.Path}"
+                  + (s.Acl == "admins" ? " (administrators only" + (string.IsNullOrEmpty(s.Reader) ? "" : $" + read: {s.Reader}") + ")" : "")
+                  + (s.Overwrite == false ? " (keep an existing file)" : "") + (s.Backup == true ? " (backup)" : "")
+                  + (s.SystemPath == true ? " (system folder allowed)" : ""),
         "delete" => $"delete {s.Path}",
         "reboot" => $"reboot in {s.Seconds}s" + (s.Wait == true ? " and wait" : "") + PowerText(s.Text),
         "shutdown" => $"shutdown in {s.Seconds}s" + PowerText(s.Text),
@@ -252,23 +323,177 @@ public static partial class Chain
         $"Move-Item -LiteralPath {Deploy.Q(tmp)} -Destination {Deploy.Q(out_)} -Force",
         "");
 
-    /// <summary>Copy the uploaded file to <paramref name="destDir"/>\<paramref name="name"/> and check its SHA-256 there.</summary>
-    public static string CopyScript(string src, string destDir, string name, string sha256, string run, string out_, string tmp)
+    /// <summary>What a copy step does with the file on the computer (see <see cref="PackageStep"/>).</summary>
+    public sealed record CopyOptions(bool AdminsOnly = false, string? Reader = null, bool Overwrite = true, bool Backup = false, bool SystemPath = false)
     {
-        var dest = destDir.TrimEnd('\\') + "\\" + name;
-        return Frame(string.Join("\n",
-            $"  New-Item -ItemType Directory -Path {Deploy.Q(destDir)} -Force | Out-Null",
-            $"  Copy-Item -LiteralPath {Deploy.Q(src)} -Destination {Deploy.Q(dest)} -Force",
-            $"  $h = (Get-FileHash -LiteralPath {Deploy.Q(dest)} -Algorithm SHA256).Hash.ToLowerInvariant()",
-            $"  if ($h -ne {Deploy.Q(sha256.ToLowerInvariant())}) {{ throw ('SHA-256 mismatch after copy: ' + $h) }}",
-            $"  $code = 0; $out = {Deploy.Q("Copied to " + dest)}"), run, out_, tmp);
+        public static CopyOptions Of(PackageStep s) =>
+            new(s.Acl == "admins", s.Acl == "admins" ? s.Reader : null, s.Overwrite != false, s.Backup == true && s.Overwrite != false, s.SystemPath == true);
     }
 
-    /// <summary>Delete one file (never a folder; a missing file is not an error).</summary>
+    /// <summary>Rights that let somebody replace, rename, delete or re-permission a folder (or what is in it):
+    /// Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, GenericAll. Creating new entries
+    /// (WriteData / AppendData, e.g. Users in C:\ and C:\ProgramData) is fine: the copy never opens an existing name.</summary>
+    internal const int FolderDangerMask = 0x10000 | 0x40 | 0x40000 | 0x80000 | 0x10000000;
+
+    /// <summary>The PowerShell functions the copy and delete steps share (Windows PowerShell 5.1, as SYSTEM):
+    /// <list type="bullet">
+    /// <item><c>Resolve-Dir</c>: a {ProgramFiles} / {ProgramFilesX86} / {ProgramData} start becomes the computer's own folder.</item>
+    /// <item><c>Test-Folder</c>: a real folder (not a junction / symbolic link), owned by SYSTEM / Administrators /
+    /// TrustedInstaller (or a domain admin group), and nobody else may delete, replace or re-permission it.</item>
+    /// <item><c>Open-Dir</c>: checks every folder from the drive root down, creating the missing ones one at a time
+    /// and checking each right after it is made, so a folder a user planted (or swapped for a junction) on the way
+    /// stops the step before anything is written through it.</item>
+    /// </list></summary>
+    internal static string FolderGuard() => string.Join("\n",
+        "  function Resolve-Dir([string]$d) {",
+        "    $pf = $env:ProgramW6432; if (-not $pf) { $pf = $env:ProgramFiles }",
+        "    $px = ${env:ProgramFiles(x86)}; if (-not $px) { $px = $pf }",
+        "    $tk = @{ '{programfiles}' = $pf; '{programfilesx86}' = $px; '{programdata}' = $env:ProgramData }",
+        "    if ($d.StartsWith('{')) {",
+        "      $i = $d.IndexOf('}'); $k = $d.Substring(0, $i + 1).ToLowerInvariant()",
+        "      if (-not $tk.ContainsKey($k) -or -not $tk[$k]) { throw ('unknown folder: ' + $k) }",
+        "      $d = $tk[$k].TrimEnd('\\') + $d.Substring($i + 1)",
+        "    }",
+        "    $d = $d.TrimEnd('\\')",
+        "    if ($d -notmatch '^[A-Za-z]:\\\\[^\\\\]' -or $d -match '\\\\\\.{1,2}(\\\\|$)') { throw ('not a local folder: ' + $d) }",
+        "    return $d",
+        "  }",
+        "  function Test-AdminSid([string]$s) {",
+        "    ($s -eq 'S-1-5-18') -or ($s -eq 'S-1-5-32-544') -or ($s -eq 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') -or ($s -match '^S-1-5-21-\\d+-\\d+-\\d+-(500|512|519)$')",
+        "  }",
+        "  function Test-Folder([string]$p) {",
+        "    $it = Get-Item -LiteralPath $p -Force -ErrorAction Stop",
+        "    if (-not $it.PSIsContainer) { throw ('not a folder: ' + $p) }",
+        "    if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ('a junction or symbolic link, not a real folder: ' + $p) }",
+        "    $acl = Get-Acl -LiteralPath $p",
+        "    $own = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
+        "    if (-not (Test-AdminSid $own)) { throw ('owned by ' + $own + ', not by an administrator: ' + $p) }",
+        "    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
+        "      if ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
+        "      if ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }",
+        "      $sid = $r.IdentityReference.Value",
+        "      if (Test-AdminSid $sid) { continue }",
+        $"      if ($r.FileSystemRights.value__ -band {FolderDangerMask}) {{ throw ('not only administrators can delete, replace or change ' + $p + ' (' + $sid + ': ' + $r.FileSystemRights + ')') }}",
+        "    }",
+        "  }",
+        "  function Open-Dir([string]$d, [bool]$create) {",
+        "    $cur = $d.Substring(0, 2) + '\\'",
+        "    Test-Folder $cur",
+        "    foreach ($s in $d.Substring(3).Split('\\')) {",
+        "      $cur = $cur.TrimEnd('\\') + '\\' + $s",
+        "      if (-not (Test-Path -LiteralPath $cur)) {",
+        "        if (-not $create) { return $false }",
+        "        [void][IO.Directory]::CreateDirectory($cur)",
+        "      }",
+        "      Test-Folder $cur",
+        "    }",
+        "    return $true",
+        "  }",
+        "  function Test-PlainFile([string]$p) {",
+        "    $i = Get-Item -LiteralPath $p -Force -ErrorAction Stop",
+        "    if ($i.PSIsContainer -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw ('not a plain file: ' + $p) }",
+        "  }");
+
+    /// <summary>Copy the uploaded file into <paramref name="destDir"/> as <paramref name="name"/>, as safely as SYSTEM can:
+    /// <list type="number">
+    /// <item>the folder (a {ProgramFiles}-style start resolved on the computer) is checked from the drive root down
+    /// (<see cref="FolderGuard"/>); the Windows folder and the user profiles are refused unless the step allows them;</item>
+    /// <item>the file is first written under a random temporary name in that folder - created new, never opened
+    /// through an existing name - with its final permissions from the start (administrators only: SYSTEM and
+    /// Administrators, plus the reader, inheritance off; otherwise the folder's inherited ones), and its SHA-256 checked;</item>
+    /// <item>an existing file must be a plain file (not a folder or link); its content is copied into a new
+    /// &lt;name&gt;.admiral-bak if asked (with the new file's permissions), its directory entry removed, and the
+    /// temporary file renamed into place - an existing file is never written through, so a hard link a user planted
+    /// cannot redirect the write;</item>
+    /// <item>the SHA-256 is checked once more at the final name.</item>
+    /// </list></summary>
+    public static string CopyScript(string src, string destDir, string name, string sha256, CopyOptions opt, string run, string out_, string tmp)
+    {
+        static string B(bool v) => v ? "$true" : "$false";
+        return Frame(string.Join("\n",
+            FolderGuard(),
+            $"  $src = {Deploy.Q(src)}; $name = {Deploy.Q(name)}; $want = {Deploy.Q(sha256.ToLowerInvariant())}",
+            $"  $adminsOnly = {B(opt.AdminsOnly)}; $reader = {Deploy.Q(opt.Reader ?? "")}; $overwrite = {B(opt.Overwrite)}; $backup = {B(opt.Backup)}; $systemOk = {B(opt.SystemPath)}",
+            $"  $dir = Resolve-Dir {Deploy.Q(destDir)}",
+            "  if (-not $systemOk) {",
+            "    $roots = @($env:SystemRoot)",
+            "    $pd = (Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList' -ErrorAction SilentlyContinue).ProfilesDirectory",
+            "    if ($pd) { $roots += [Environment]::ExpandEnvironmentVariables([string]$pd) }",
+            "    foreach ($r in $roots) {",
+            "      $r = ([string]$r).TrimEnd('\\')",
+            "      if ($r -and ($dir -eq $r -or $dir.StartsWith($r + '\\', [StringComparison]::OrdinalIgnoreCase))) { throw ('the Windows folder or a user profile, not allowed for this step: ' + $dir) }",
+            "    }",
+            "  }",
+            // the extra reader: resolved here (names in any language), never a group of (nearly) everybody
+            "  $readerSid = $null",
+            "  if ($reader) {",
+            "    if ($reader -match '^S-1-') { $readerSid = New-Object Security.Principal.SecurityIdentifier($reader) }",
+            "    else { $readerSid = (New-Object Security.Principal.NTAccount($reader)).Translate([Security.Principal.SecurityIdentifier]) }",
+            $"    $broad = @({string.Join(", ", BroadSids.Select(Deploy.Q))})",
+            "    if ($broad -contains $readerSid.Value -or $readerSid.Value -match '^S-1-5-21-\\d+-\\d+-\\d+-51[345]$') { throw ('too broad a reader for a restricted file: ' + $reader) }",
+            "  }",
+            "  $sec = $null",
+            "  if ($adminsOnly) {",
+            "    $sec = New-Object Security.AccessControl.FileSecurity",
+            "    $sec.SetAccessRuleProtection($true, $false)",
+            "    foreach ($a in @('S-1-5-18', 'S-1-5-32-544')) { $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($a)), 'FullControl', 'Allow'))) }",
+            "    if ($readerSid) { $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($readerSid, 'ReadAndExecute', 'Allow'))) }",
+            "  }",
+            "  function New-File([string]$p) {",
+            "    if ($sec) { return New-Object IO.FileStream($p, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 65536, [IO.FileOptions]::None, $sec) }",
+            "    return New-Object IO.FileStream($p, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)",
+            "  }",
+            "  function Copy-Into([string]$from, [string]$to) {",
+            "    $i = [IO.File]::OpenRead($from)",
+            "    try { $o = New-File $to; try { $i.CopyTo($o) } finally { $o.Dispose() } } finally { $i.Dispose() }",
+            "  }",
+            "  function Get-Sha([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }",
+            "  [void](Open-Dir $dir $true)",
+            "  $dest = $dir + '\\' + $name",
+            "  $bak = $dest + '.admiral-bak'",
+            "  $part = $dir + '\\.' + $name + '.' + [guid]::NewGuid().ToString('N') + '.admiral-tmp'",
+            "  $note = @()",
+            "  try {",
+            "    $exists = Test-Path -LiteralPath $dest",
+            "    if ($exists) { Test-PlainFile $dest }",
+            "    if ($exists -and -not $overwrite) {",
+            "      $out = 'Already there, kept as it is (the step does not replace it): ' + $dest",
+            "    } else {",
+            "      Copy-Into $src $part",
+            "      $h = Get-Sha $part",
+            "      if ($h -ne $want) { throw ('SHA-256 mismatch after copy: ' + $h) }",
+            "      if ($exists) {",
+            "        if ((Get-Sha $dest) -eq $want) { $note += 'same content as before' }",
+            "        if ($backup) {",
+            "          if (Test-Path -LiteralPath $bak) { Test-PlainFile $bak; [IO.File]::Delete($bak) }",
+            "          Copy-Into $dest $bak",
+            "          $note += 'the previous file is kept as ' + $bak",
+            "        }",
+            "        try { [IO.File]::Delete($dest) } catch { throw ('the existing file cannot be replaced (read-only or in use?): ' + $_.Exception.Message) }",
+            "      }",
+            "      [IO.File]::Move($part, $dest)",
+            "      $h = Get-Sha $dest",
+            "      if ($h -ne $want) { throw ('SHA-256 mismatch at the destination: ' + $h) }",
+            "      if ($adminsOnly) { $note += 'access: administrators only' + $(if ($readerSid) { ', read: ' + $reader } else { '' }) }",
+            "      $out = 'Copied to ' + $dest + $(if ($note.Count) { ' (' + ($note -join '; ') + ')' } else { '' })",
+            "    }",
+            "    $code = 0",
+            "  } finally {",
+            "    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }",
+            "  }"), run, out_, tmp);
+    }
+
+    /// <summary>Delete one file (never a folder; a missing file is not an error). The folders on the way are checked like
+    /// the copy's (<see cref="FolderGuard"/>): a folder a user could swap for a junction would let SYSTEM delete a file
+    /// somewhere else.</summary>
     public static string DeleteScript(string path, string run, string out_, string tmp) => Frame(string.Join("\n",
-        $"  $p = {Deploy.Q(path)}",
-        "  if (Test-Path -LiteralPath $p -PathType Container) { throw ('is a folder, not a file: ' + $p) }",
-        "  if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force; $out = 'Deleted ' + $p } else { $out = 'Not present: ' + $p }",
+        FolderGuard(),
+        $"  $p = Resolve-Dir {Deploy.Q(path)}",
+        "  $parent = $p.Substring(0, $p.LastIndexOf('\\'))",
+        "  if ($parent.Length -lt 3) { throw ('not a file in a folder: ' + $p) }",
+        "  if (-not (Open-Dir $parent $false)) { $out = 'Not present: ' + $p }",
+        "  elseif (Test-Path -LiteralPath $p -PathType Container) { throw ('is a folder, not a file: ' + $p) }",
+        "  elseif (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; $out = 'Deleted ' + $p } else { $out = 'Not present: ' + $p }",
         "  $code = 0"), run, out_, tmp);
 
     /// <summary>Run the uploaded script file (PowerShell or cmd) and keep its output and exit code.</summary>

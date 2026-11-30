@@ -24,7 +24,8 @@ function dpCode(x) {
 // one step of a chain as text (the deploy dialog)
 function chStepText(s) {
   const f = (s.file || "").split("/").pop();
-  const d = { install: `${f} ${s.args || ""}`, copy: `${f} → ${s.path}`, delete: s.path, reboot: tText(s.wait ? "ch.reboot_wait" : "ch.in_s", { s: s.seconds }) + (s.text ? ` „${s.text}”` : ""),
+  const d = { install: `${f} ${s.args || ""}`, copy: `${f} → ${s.path}` + (s.acl === "admins" ? ` (${t("ch.acl.admins")}${s.reader ? ", " + s.reader : ""})` : "")
+      + (s.overwrite === false ? ` (${t("ch.keep")})` : "") + (s.backup ? ` (${t("ch.backup")})` : ""), delete: s.path, reboot: tText(s.wait ? "ch.reboot_wait" : "ch.in_s", { s: s.seconds }) + (s.text ? ` „${s.text}”` : ""),
     shutdown: tText("ch.in_s", { s: s.seconds }) + (s.text ? ` „${s.text}”` : ""), wol: tText("ch.wol_text", { s: s.seconds }), powershell: (s.script || "").split("\n")[0], cmd: (s.script || "").split("\n")[0],
     wait: tText("ch.wait_text", { s: s.seconds }), message: `„${s.text || ""}” (${tText("ch.msg_text", { s: s.seconds })})` }[s.type] || "";
   return `${t("ch.type." + s.type)}${d ? ": " + d.trim() : ""}${s.continue_on_error ? " (" + t("ch.continue") + ")" : ""}`;

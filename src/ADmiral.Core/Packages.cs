@@ -20,7 +20,11 @@ public sealed class PackageFile
     [JsonPropertyName("added")] public string? Added { get; set; }
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
+    /// <summary>installer: a file as it was added; secret: a key / password file, stored encrypted (see
+    /// <see cref="PackageLibrary.ReadSecret"/>) - <see cref="Size"/> and <see cref="Sha256"/> are the plain content's.</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = "installer";
+    /// <summary>secret: SHA-256 of the encrypted file on disk (what <see cref="PackageLibrary.Verify"/> checks).</summary>
+    [JsonPropertyName("stored_sha256"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? StoredSha256 { get; set; }
     [JsonPropertyName("vendor_checked")] public bool VendorChecked { get; set; }
     /// <summary>SHA-1 (hex) of the file: the Windows Update Catalog publishes this one (and the SHA-256) in base64.</summary>
     [JsonPropertyName("sha1"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Sha1 { get; set; }
@@ -53,6 +57,17 @@ public sealed class PackageStep
     [JsonPropertyName("seconds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Seconds { get; set; }
     /// <summary>reboot: wait until the computer is back before the next step.</summary>
     [JsonPropertyName("wait"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Wait { get; set; }
+    /// <summary>copy: who may access the copied file. null / "inherit": the destination folder's permissions;
+    /// "admins": SYSTEM and Administrators only (plus <see cref="Reader"/>), inheritance off. A secret file needs "admins".</summary>
+    [JsonPropertyName("acl"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Acl { get; set; }
+    /// <summary>copy with acl "admins": one more account or group (DOMAIN\name or a SID) that may read the file.</summary>
+    [JsonPropertyName("reader"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Reader { get; set; }
+    /// <summary>copy: false keeps a file already there (default: replace it).</summary>
+    [JsonPropertyName("overwrite"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Overwrite { get; set; }
+    /// <summary>copy: keep the replaced file as &lt;name&gt;.admiral-bak.</summary>
+    [JsonPropertyName("backup"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Backup { get; set; }
+    /// <summary>copy: allow the Windows folder and the user profiles as the destination (refused by default).</summary>
+    [JsonPropertyName("system_path"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SystemPath { get; set; }
     /// <summary>Go on with the next step when this one fails (the computer's result is still "failed").</summary>
     [JsonPropertyName("continue_on_error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ContinueOnError { get; set; }
 }
@@ -125,8 +140,66 @@ public sealed record PackageRow(
 /// <see cref="Verify"/> re-hashes the files and reports anything missing or changed. Nothing is installed anywhere by
 /// the library itself: it only holds files. The register is a plain JSON file that could have been edited, so every
 /// path read from it is checked to stay inside the library folder (<see cref="File"/>).</para></summary>
-public sealed partial class PackageLibrary(string folder)
+public sealed partial class PackageLibrary(string folder, ISecretProtector? protector = null)
 {
+    /// <summary>Encrypts secret files (DPAPI of the Windows user running ADmiral); null: secret files cannot be added or read.</summary>
+    public ISecretProtector? Protector { get; } = protector;
+
+    /// <summary>The largest secret file (a key, a licence, a password file - never an installer).</summary>
+    public const int MaxSecretBytes = 1024 * 1024;
+
+    // a secret file on disk: this header, then the protector's blob of (Purpose + content). The purpose inside the blob
+    // keeps other DPAPI blobs of ADmiral (the passwords of secrets.json) from being passed off as a package file.
+    private static readonly byte[] SecretMagic = "ADMSEC1\n"u8.ToArray();
+    private static readonly byte[] SecretPurpose = "ADmiral package secret file v1\0"u8.ToArray();
+
+    /// <summary>The stored (encrypted) form of a secret file's content.</summary>
+    public static byte[] SealSecret(ISecretProtector protector, ReadOnlySpan<byte> plain)
+    {
+        var inner = new byte[SecretPurpose.Length + plain.Length];
+        SecretPurpose.CopyTo(inner, 0);
+        plain.CopyTo(inner.AsSpan(SecretPurpose.Length));
+        try { return [.. SecretMagic, .. protector.Protect(inner)]; }
+        finally { CryptographicOperations.ZeroMemory(inner); }
+    }
+
+    /// <summary>The content of a stored secret file, checked against its registered SHA-256.</summary>
+    public static byte[] OpenSecret(ISecretProtector? protector, byte[] stored, string sha256, string name)
+    {
+        if (protector is null) throw new PackageError($"{name} is a secret file: it can only be read by ADmiral on Windows (DPAPI).");
+        if (stored.Length <= SecretMagic.Length || !stored.AsSpan(0, SecretMagic.Length).SequenceEqual(SecretMagic))
+            throw new PackageError($"{name} is not a secret file of ADmiral.");
+        byte[] inner;
+        try { inner = protector.Unprotect(stored[SecretMagic.Length..]); }
+        catch (CryptographicException exc)
+        {
+            throw new PackageError($"{name} cannot be decrypted: it was added by another Windows user (or on another computer). Add it again.", exc);
+        }
+        try
+        {
+            if (inner.Length < SecretPurpose.Length || !inner.AsSpan(0, SecretPurpose.Length).SequenceEqual(SecretPurpose))
+                throw new PackageError($"{name} is not a secret file of ADmiral.");
+            var plain = inner[SecretPurpose.Length..];
+            if (Convert.ToHexStringLower(SHA256.HashData(plain)) != sha256)
+            {
+                CryptographicOperations.ZeroMemory(plain);
+                throw new PackageError($"{name} does not match its registered SHA-256.");
+            }
+            return plain;
+        }
+        finally { CryptographicOperations.ZeroMemory(inner); }
+    }
+
+    /// <summary>Every file has been compared with a published hash (secret files have none: they are left out).</summary>
+    internal static bool SourceChecked(PackageEntry entry) => entry.Files.Where(f => f.Kind != "secret").All(f => f.VendorChecked);
+
+    /// <summary>The plain content of a secret file of the library (decrypted, checked against the register).</summary>
+    public byte[] ReadSecret(PackageFile rec)
+    {
+        if (rec.Kind != "secret") throw new PackageError($"{rec.Path} is not a secret file.");
+        return OpenSecret(Protector, System.IO.File.ReadAllBytes(File(rec.Path)), rec.Sha256, rec.Path);
+    }
+
     public const string Manifest = "packages.json";
     public const long MaxManifestBytes = 64L * 1024 * 1024;
     /// <summary>Upper bound for one uploaded file.</summary>
@@ -409,7 +482,7 @@ public sealed partial class PackageLibrary(string folder)
             foreach (var f in entry.Files)
                 if (newest is null || string.CompareOrdinal(f.Added ?? "", newest.Added ?? "") > 0) newest = f;
             entry.Version = newest is not null ? FileVersion(entry, newest) : "";
-            entry.SourceHashChecked = entry.Files.Count > 0 && entry.Files.All(f => f.VendorChecked);
+            entry.SourceHashChecked = entry.Files.Count > 0 && SourceChecked(entry);
             Save(data);
         }
         var target = File(rec.Path);
@@ -427,9 +500,14 @@ public sealed partial class PackageLibrary(string folder)
     /// <summary>Store a file the user supplies: <c>using var u = lib.Upload(...); u.Write(chunk); ...; u.Commit();</c>.
     /// The file is hashed while it is written and registered by <see cref="PackageUpload.Commit"/>; disposing without
     /// a commit discards it.</summary>
-    public PackageUpload Upload(string pkgId, string filename, string version = "", string title = "", string sha256 = "")
-        => new(this, ValidId(pkgId), filename ?? "", LooseValue.Cut((version ?? "").Trim(), 60),
-            LooseValue.Cut((title ?? "").Trim(), 120), (sha256 ?? "").Trim().ToLowerInvariant(), null);
+    /// <param name="secret">A key / password file: held in memory only while it arrives (at most
+    /// <see cref="MaxSecretBytes"/>), stored encrypted with <see cref="Protector"/>, never written in clear text.</param>
+    public PackageUpload Upload(string pkgId, string filename, string version = "", string title = "", string sha256 = "", bool secret = false)
+    {
+        if (secret && Protector is null) throw new PackageError("Secret files are stored encrypted with Windows DPAPI: add them in ADmiral on Windows.");
+        return new(this, ValidId(pkgId), filename ?? "", LooseValue.Cut((version ?? "").Trim(), 60),
+            LooseValue.Cut((title ?? "").Trim(), 120), (sha256 ?? "").Trim().ToLowerInvariant(), null, secret);
+    }
 
     /// <summary>Store a Windows update (.msu / .cab) for <paramref name="osBuild"/>: the package is
     /// <c>WU-&lt;build&gt;-&lt;KB&gt;</c>, its name the KB number and its version the build the update brings
@@ -458,6 +536,7 @@ public sealed partial class PackageLibrary(string folder)
             var data = Load();
             var entry = Find(data, pkgId ?? "") ?? throw new PackageError($"{pkgId}: no such file in the package.");
             var rec = entry.Files.FirstOrDefault(f => f.Path == path) ?? throw new PackageError($"{pkgId}: no such file in the package.");
+            if (rec.Kind == "secret") throw new PackageError($"{rec.Path} is a secret file: it has no published hash to compare.");
             // SHA-1 is accepted only where the publisher gives nothing better: the Windows Update Catalog's updates
             if (alg == "sha1" && entry.Kind != "winupdate") throw new PackageError("The hash must be a SHA-256 (SHA-1 is accepted for Windows updates only).");
             var f = File(rec.Path);
@@ -471,7 +550,7 @@ public sealed partial class PackageLibrary(string folder)
             rec.VendorChecked = true;
             rec.HashSource = source is "vendor" or "catalog" ? source : "vendor";
             if (catalogTitle is { Length: > 0 }) rec.CatalogTitle = LooseValue.Cut(catalogTitle, 300);
-            entry.SourceHashChecked = entry.Files.All(x => x.VendorChecked);
+            entry.SourceHashChecked = PackageLibrary.SourceChecked(entry);
             Save(data);
             return entry;
         }
@@ -488,7 +567,8 @@ public sealed partial class PackageLibrary(string folder)
             var p = File(r.Path);
             var fi = new FileInfo(p);
             if (!fi.Exists) problems.Add(new PackageProblem(r.Path, "missing"));
-            else if (fi.Length != r.Size || Sha256File(p) != r.Sha256) problems.Add(new PackageProblem(r.Path, "changed"));
+            else if (r.Kind == "secret" ? Sha256File(p) != r.StoredSha256                       // the encrypted file is checked
+                     : fi.Length != r.Size || Sha256File(p) != r.Sha256) problems.Add(new PackageProblem(r.Path, "changed"));
         }
         return (problems.Count == 0, problems);
     }
@@ -562,7 +642,8 @@ public sealed partial class PackageUpload : IDisposable
     private readonly IncrementalHash _sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
     private readonly string _tmp;
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    private FileStream? _file;
+    private Stream? _file;
+    private readonly bool _secret;
     private bool _done;
 
     public string Name { get; }
@@ -571,8 +652,9 @@ public sealed partial class PackageUpload : IDisposable
     [GeneratedRegex("[\\\\/:*?\"<>|\\x00-\\x1f]")]
     private static partial Regex BadChars();
 
-    internal PackageUpload(PackageLibrary lib, string pid, string filename, string version, string title, string sha256, WinUpdateMeta? wu)
+    internal PackageUpload(PackageLibrary lib, string pid, string filename, string version, string title, string sha256, WinUpdateMeta? wu, bool secret = false)
     {
+        _secret = secret;
         var baseName = filename.Replace('\\', '/');
         baseName = baseName[(baseName.LastIndexOf('/') + 1)..];
         var name = BadChars().Replace(baseName, "_").Trim(' ', '.');
@@ -585,13 +667,15 @@ public sealed partial class PackageUpload : IDisposable
         var dl = Path.Combine(lib.Folder, "_download");
         Directory.CreateDirectory(dl);
         _tmp = Path.Combine(dl, $"upload-{Guid.NewGuid():N}-{PackageLibrary.Safe(name)}");
-        _file = new FileStream(_tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        // a secret file is kept in memory until it is encrypted: its clear text never reaches the disk
+        _file = secret ? new MemoryStream() : new FileStream(_tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
     }
 
     public void Write(ReadOnlySpan<byte> chunk)
     {
         ObjectDisposedException.ThrowIf(_file is null, this);
-        if (Size + chunk.Length > PackageLibrary.MaxUploadBytes) throw new PackageError("The file is too large.");
+        if (Size + chunk.Length > (_secret ? PackageLibrary.MaxSecretBytes : PackageLibrary.MaxUploadBytes))
+            throw new PackageError(_secret ? $"A secret file can be {PackageLibrary.MaxSecretBytes / 1024} KB at most." : "The file is too large.");
         _file.Write(chunk);
         _hash.AppendData(chunk);
         _sha1.AppendData(chunk);
@@ -604,6 +688,12 @@ public sealed partial class PackageUpload : IDisposable
     public PackageEntry Commit()
     {
         ObjectDisposedException.ThrowIf(_file is null || _done, this);
+        byte[]? plain = null;
+        if (_file is MemoryStream ms)
+        {
+            plain = ms.ToArray();
+            CryptographicOperations.ZeroMemory(ms.GetBuffer());
+        }
         _file.Dispose();
         _file = null;
         _done = true;
@@ -651,14 +741,22 @@ public sealed partial class PackageUpload : IDisposable
                 var rel = $"{PackageLibrary.Safe(_pid)}/{PackageLibrary.Safe(version.Length > 0 ? version : "manual")}/{Name}";
                 var dest = _lib.File(rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                string? stored = null;
+                if (plain is not null)
+                {
+                    var sealedBytes = PackageLibrary.SealSecret(_lib.Protector!, plain);
+                    System.IO.File.WriteAllBytes(_tmp, sealedBytes);
+                    stored = Convert.ToHexStringLower(SHA256.HashData(sealedBytes));
+                }
                 System.IO.File.Move(_tmp, dest, overwrite: true);
                 entry.Files = entry.Files.Where(f => f.Path != rel).ToList();
                 entry.Files.Add(new PackageFile
                 {
-                    Path = rel, Version = version, Added = PackageLibrary.Now(), Size = Size, Sha256 = actual, Kind = "installer",
-                    VendorChecked = isChecked, Sha1 = sha1, HashSource = source,
+                    Path = rel, Version = version, Added = PackageLibrary.Now(), Size = Size, Sha256 = actual, Kind = plain is null ? "installer" : "secret",
+                    StoredSha256 = stored, VendorChecked = plain is null && isChecked, Sha1 = plain is null ? sha1 : null,
+                    HashSource = plain is null ? source : null,
                 });
-                entry.SourceHashChecked = entry.Files.All(f => f.VendorChecked);
+                entry.SourceHashChecked = PackageLibrary.SourceChecked(entry);
                 entry.Downloaded = entry.Verified = PackageLibrary.Now();
                 entry.VerifyOk = true;
                 _lib.Save(data);
@@ -667,6 +765,7 @@ public sealed partial class PackageUpload : IDisposable
         }
         finally
         {
+            if (plain is not null) CryptographicOperations.ZeroMemory(plain);
             Cleanup();
         }
     }
@@ -684,6 +783,7 @@ public sealed partial class PackageUpload : IDisposable
 
     public void Dispose()
     {
+        if (_file is MemoryStream ms) CryptographicOperations.ZeroMemory(ms.GetBuffer());
         _file?.Dispose();
         _file = null;
         _hash.Dispose();

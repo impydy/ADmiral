@@ -48,6 +48,9 @@ public sealed class SecretStore
 
     public string? Path { get; }
 
+    /// <summary>The encryption in use (DPAPI on Windows); null when there is none (other platforms).</summary>
+    public ISecretProtector? Protector => _protector;
+
     /// <summary>True when the secrets are saved (encrypted) to <see cref="Path"/>; false = memory only.</summary>
     public bool Persistent { get; }
 

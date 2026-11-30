@@ -734,7 +734,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             if (Settings.DbPath == ":memory:") throw new ArgumentException(T("err.pkg_folder"));
             f = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Settings.DbPath)) ?? ".", "packages");
         }
-        return new PackageLibrary(f);
+        return new PackageLibrary(f, Secrets.Protector);
     }
 
     private static T Pkg<T>(Func<T> body)
@@ -751,11 +751,11 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     }
 
     /// <summary>Start an upload into the library (write chunks, then Commit; dispose to abort).</summary>
-    public PackageUpload UploadPackage(string pkgId, string filename, string version = "", string title = "", string sha256 = "")
+    public PackageUpload UploadPackage(string pkgId, string filename, string version = "", string title = "", string sha256 = "", bool secret = false)
     {
         var lib = Library();
-        var up = Pkg(() => lib.Upload(pkgId, filename, version, title, sha256));
-        Store.Log("packages", T("log.pkg_upload", ("id", pkgId), ("file", filename)));
+        var up = Pkg(() => lib.Upload(pkgId, filename, version, title, sha256, secret));
+        Store.Log("packages", T("log.pkg_upload", ("id", pkgId), ("file", filename)) + (secret ? " (secret, stored encrypted)" : ""));
         return up;
     }
 
@@ -1180,7 +1180,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     }
 
     /// <summary>A file a chain sends: the local copy, its registered SHA-256 and - for a Windows update - its KB / build.</summary>
-    private sealed record ChainFile(string Local, string Sha, string? Kb, string? OsBuild);
+    /// <summary>A file a chain sends: the local copy, its registered SHA-256 and - for a Windows update - its KB / build;
+    /// for a secret file the SHA-256 of the encrypted copy on disk (<paramref name="Stored"/>).</summary>
+    private sealed record ChainFile(string Local, string Sha, string? Kb, string? OsBuild, string? Stored = null);
 
     private Row StartChainRun(PackageLibrary lib, PackageManifest data, PackageEntry pkg, List<PackageStep> steps, IReadOnlyList<string> names,
                               int? timeoutSeconds, long? retryOf, string? single)
@@ -1194,7 +1196,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             var owner = data.Packages.FirstOrDefault(p => p.Files.Contains(rec)) ?? pkg;
             var local = Pkg(() => lib.File(rec.Path));
             if (!File.Exists(local)) throw new ArgumentException(T("err.dep_hash", ("file", rec.Path)));
-            files[rec.Path] = new ChainFile(local, rec.Sha256, owner.Kind == "winupdate" ? owner.Kb : null, owner.Kind == "winupdate" ? owner.OsBuild : null);
+            if (rec.Kind == "secret" && lib.Protector is null && !IsDemo) throw new ArgumentException(T("err.pkg_secret_os", ("file", rec.Path)));
+            files[rec.Path] = new ChainFile(local, rec.Sha256, owner.Kind == "winupdate" ? owner.Kb : null, owner.Kind == "winupdate" ? owner.OsBuild : null,
+                                            rec.Kind == "secret" ? rec.StoredSha256 ?? "" : null);
         }
         var guids = Store.ResolveNames(names);
         var comps = Computers().ToDictionary(c => (string)c["guid"]!);
@@ -1214,7 +1218,8 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         Ev($"Package: {(pkg.Name.Length > 0 ? pkg.Name : pkg.Id)} ({pkg.Id}) version {(pkg.Version.Length > 0 ? pkg.Version : "-")}"
            + (pkg.Kind == "winupdate" ? $", Windows build {pkg.OsBuild}" : ""));
         for (var i = 0; i < steps.Count; i++) Ev($"Step {i + 1}: {Chain.Describe(steps[i])}");
-        foreach (var (path, f) in files) Ev($"File: {path}, SHA-256 {f.Sha} (checked again before sending)" + (f.Kb is not null ? $", {f.Kb} for {f.OsBuild}" : ""));
+        foreach (var (path, f) in files) Ev($"File: {path}, SHA-256 {f.Sha} (checked again before sending)" + (f.Kb is not null ? $", {f.Kb} for {f.OsBuild}" : "")
+                                            + (f.Stored is not null ? ", secret: stored encrypted, decrypted only to send it" : ""));
         Ev($"Timeout per step: {timeout} s" + (wu ? $" (a Windows update step: at least {WinUpdate.MinTimeoutSeconds} s)" : ""));
         if (single is null) Ev(ChainFingerprintPrefix + ChainFingerprint(steps));
         Ev($"Targets ({targets.Count}): " + string.Join(", ", targets.Select(t => t.Item2)));
@@ -1225,7 +1230,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         {
             // a Windows update runs long: its own job kind, so it does not block the other deployments
             job = Jobs.Start(wu ? "wuinstall" : "deploy", wu ? "wuinstall" : "deploy", p => RunDeploymentSafe(dep, () => RunChain(dep, steps, files, timeout, p),
-                [.. files.Select(kv => new VerifyFile(kv.Key, kv.Value.Local, kv.Value.Sha))], p));
+                [.. files.Select(kv => new VerifyFile(kv.Key, kv.Value.Local, kv.Value.Stored ?? kv.Value.Sha))], p));
         }
         catch (Exception)
         {
@@ -1375,9 +1380,19 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             {
                 case "copy":
                 {
-                    var (local, sha, _, _) = files[s.File!];
-                    return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-f1.bin", local, Sha256: sha)],
-                        (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(local), sha, run, o, tmp), onStep, timeout);
+                    var f = files[s.File!];
+                    var opt = Chain.CopyOptions.Of(s);
+                    if (f.Stored is null)
+                        return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-f1.bin", f.Local, Sha256: f.Sha)],
+                            (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(f.Local), f.Sha, opt, run, o, tmp), onStep, timeout);
+                    // a secret file: decrypted (and checked) for this one send, the clear text is wiped right after
+                    var plain = Pkg(() => PackageLibrary.OpenSecret(Secrets.Protector, File.ReadAllBytes(f.Local), f.Sha, s.File!));
+                    try
+                    {
+                        return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-f1.bin", Bytes: plain)],
+                            (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(f.Local), f.Sha, opt, run, o, tmp), onStep, timeout);
+                    }
+                    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(plain); }
                 }
                 case "delete":
                     return Chain.RunRemote(host, creds!, col, [], (_, run, o, tmp) => Chain.DeleteScript(s.Path!, run, o, tmp), onStep, timeout);
@@ -1492,7 +1507,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
                             }
                             case "install":
                             {
-                                var (local, sha, _, _) = files[s.File!];
+                                var (local, sha, _, _, _) = files[s.File!];
                                 var kind = Deploy.InstallerKind(s.File!)!;
                                 var res = IsDemo
                                     ? Demo.Deploy(host, local, kind, s.Args ?? "", onStep, DemoDelayScale)

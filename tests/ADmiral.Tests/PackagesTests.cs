@@ -21,6 +21,102 @@ public sealed class PackagesTests : IDisposable
 
     private static string Sha(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
 
+    /// <summary>Stands in for DPAPI: XOR with 0x5A behind a marker (a blob without the marker cannot be opened).</summary>
+    internal sealed class XorProtector : ISecretProtector
+    {
+        public byte[] Protect(byte[] data) => [.. "XOR:"u8.ToArray(), .. data.Select(b => (byte)(b ^ 0x5A))];
+
+        public byte[] Unprotect(byte[] data) => data.AsSpan().StartsWith("XOR:"u8)
+            ? [.. data.Skip(4).Select(b => (byte)(b ^ 0x5A))]
+            : throw new CryptographicException("not a blob of this user");
+    }
+
+    private sealed class ForeignProtector : ISecretProtector
+    {
+        public byte[] Protect(byte[] data) => data;
+
+        public byte[] Unprotect(byte[] data) => throw new CryptographicException("not yours");
+    }
+
+    private PackageLibrary SecretLib(ISecretProtector? p = null) => new(Path.Combine(_tmp, "lib"), p ?? new XorProtector());
+
+    private static PackageEntry UpSecret(PackageLibrary l, string pid, string name, string data)
+    {
+        using var u = l.Upload(pid, name, "1.0", secret: true);
+        u.Write(Encoding.UTF8.GetBytes(data));
+        return u.Commit();
+    }
+
+    [Fact]
+    public void Secret_files_are_stored_encrypted_and_never_in_clear_text()
+    {
+        var l = SecretLib();
+        const string key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n";
+        var e = UpSecret(l, "Corp.Tool", "client.key", key);
+        var f = e.Files.Single();
+        Assert.Equal("secret", f.Kind);
+        Assert.Equal(Sha(key), f.Sha256);                                   // the register knows the content's hash ...
+        Assert.Equal(Encoding.UTF8.GetByteCount(key), f.Size);
+        Assert.False(f.VendorChecked);
+        Assert.Null(f.Sha1);
+        var stored = File.ReadAllBytes(l.File(f.Path));
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(stored)), f.StoredSha256);   // ... and of the encrypted file
+        Assert.True(stored.AsSpan().StartsWith("ADMSEC1\n"u8));
+        Assert.DoesNotContain("PRIVATE KEY", Encoding.Latin1.GetString(stored));
+        // nothing in clear text anywhere in the library (no temporary upload left behind either)
+        foreach (var file in Directory.EnumerateFiles(l.Folder, "*", SearchOption.AllDirectories))
+            Assert.DoesNotContain("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", File.ReadAllText(file, Encoding.Latin1));
+        Assert.Equal(key, Encoding.UTF8.GetString(l.ReadSecret(f)));
+        Assert.True(l.Verify("Corp.Tool")[0].Ok);
+        // a changed encrypted file is reported like any other changed file
+        stored[^1] ^= 1;
+        File.WriteAllBytes(l.File(f.Path), stored);
+        Assert.Equal("changed", Assert.Single(l.Verify("Corp.Tool")[0].Problems).Problem);
+        Assert.Throws<PackageError>(() => l.ReadSecret(f));
+    }
+
+    [Fact]
+    public void Secret_files_need_a_protector_and_stay_small()
+    {
+        Assert.Throws<PackageError>(() => Lib().Upload("Corp.Tool", "a.key", secret: true));
+        var l = SecretLib();
+        using (var u = l.Upload("Corp.Tool", "big.key", secret: true))
+        {
+            u.Write(new byte[PackageLibrary.MaxSecretBytes]);
+            Assert.Throws<PackageError>(() => u.Write(new byte[1]));
+        }
+        Assert.DoesNotContain(Directory.EnumerateFiles(l.Folder, "*", SearchOption.AllDirectories), p => !p.EndsWith(PackageLibrary.Manifest, StringComparison.Ordinal));
+        var e = UpSecret(l, "Corp.Tool", "a.key", "secret");
+        Assert.Throws<PackageError>(() => l.CheckVendorHash("Corp.Tool", e.Files[0].Path, Sha("secret")));
+        Assert.Throws<PackageError>(() => l.ReadSecret(Up(l, "Corp.Other", "plain.ini", "x").Files[0]));   // not a secret file
+    }
+
+    [Fact]
+    public void Secret_files_of_another_user_or_purpose_are_refused()
+    {
+        var l = SecretLib();
+        var f = UpSecret(l, "Corp.Tool", "a.key", "secret").Files[0];
+        var other = new PackageLibrary(l.Folder, new ForeignProtector());
+        Assert.Contains("another Windows user", Assert.Throws<PackageError>(() => other.ReadSecret(f)).Message);
+        Assert.Throws<PackageError>(() => new PackageLibrary(l.Folder).ReadSecret(f));
+        // another DPAPI blob of ADmiral (e.g. a password of secrets.json) passed off as the package file
+        var p = new XorProtector();
+        var foreignBlob = (byte[])[.. "ADMSEC1\n"u8.ToArray(), .. p.Protect("ldap password"u8.ToArray())];
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, foreignBlob, Sha("ldap password"), "x"));
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, p.Protect("ldap password"u8.ToArray()), Sha("ldap password"), "x"));
+        Assert.Equal("ok"u8.ToArray(), PackageLibrary.OpenSecret(p, PackageLibrary.SealSecret(p, "ok"u8), Sha("ok"), "x"));
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, PackageLibrary.SealSecret(p, "ok"u8), Sha("other"), "x"));
+    }
+
+    [Fact]
+    public void Secret_files_do_not_spoil_the_source_hash_status()
+    {
+        var l = SecretLib();
+        var e = Up(l, "Corp.Tool", "setup.msi", "msi", "1.0", sha: Sha("msi"));
+        Assert.True(e.SourceHashChecked);
+        Assert.True(UpSecret(l, "Corp.Tool", "a.key", "secret").SourceHashChecked);
+    }
+
     [Fact]
     public void Id_validation()
     {

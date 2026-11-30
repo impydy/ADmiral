@@ -103,6 +103,25 @@ add a restart step to a package for that.
 restart, shut down, wake on LAN, wait, send a message to the logged-on users, PowerShell or CMD. The files come from the
 package library. Click a package to see its steps.
 
+**Config and key files.** A copy step drops any library file (`.ini`, `.cfg`, a licence, a key ...) into a folder on
+the machine. The folder can start with `{ProgramFiles}`, `{ProgramFilesX86}` or `{ProgramData}`, and the machine fills
+in its own path. A few things it does to keep this safe, since it runs as SYSTEM:
+
+- It checks every folder from the drive root down. If one is a junction or symbolic link, isn't owned by an admin,
+  or can be deleted or re-permissioned by non-admins, the step stops before writing anything. (Plenty of vendor
+  folders let Users edit them; that's exactly what an attacker would use, so fix the folder rather than the step.)
+- The file goes in under a random temp name first, gets its hash checked, then is renamed into place. An existing file
+  is never written through, so a planted hard link can't redirect it.
+- **Access: administrators only** gives the file SYSTEM + Administrators, and optionally one more account or group
+  (e.g. the app's service account) with read access. Broad groups like Users or Domain Users aren't accepted there.
+- **Replace an existing one** / **backup (.admiral-bak)** decide what happens to a file that's already there.
+- The Windows folder and user profiles are off-limits unless you tick **system folders too** for that step.
+
+Tick **Secret file** when you add a key or password file to the library. It's held in memory while it uploads, then
+stored encrypted with DPAPI for your Windows user (1 MB max). It's only decrypted for the moment it's sent, and it can
+only be copied with *administrators only* access. Another Windows user (or another PC) can't decrypt it; just add it
+again there.
+
 Before anything starts, the confirmation lists every target computer by name. Read it. :)
 
 ## App updates
