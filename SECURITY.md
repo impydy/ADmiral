@@ -34,7 +34,8 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
   re-permission it), write under a random name and rename into place, so SYSTEM can't be tricked into writing
   somewhere else. Delete steps check the folders the same way.
 - Secret files (keys, passwords) are stored DPAPI-encrypted in the library, decrypted only to be sent, and land on
-  the machine readable by administrators (plus one named reader) only.
+  the machine readable by administrators (plus one named reader) only. They're only sent over an encrypted SMB
+  connection, and the library keeps no hash of their clear text.
 - Installer arguments can't break out into extra commands.
 - WinRM Basic auth is only allowed over HTTPS.
 

@@ -114,13 +114,24 @@ in its own path. A few things it does to keep this safe, since it runs as SYSTEM
   is never written through, so a planted hard link can't redirect it.
 - **Access: administrators only** gives the file SYSTEM + Administrators, and optionally one more account or group
   (e.g. the app's service account) with read access. Broad groups like Users or Domain Users aren't accepted there.
-- **Replace an existing one** / **backup (.admiral-bak)** decide what happens to a file that's already there.
+- **Replace an existing one** / **backup (.admiral-bak)** decide what happens to a file that's already there. If you
+  keep an existing file in a folder where regular users can create files (most `ProgramData` subfolders), it's only
+  kept when an admin owns it and it isn't a hard link; otherwise the step stops, since a user may have put it there
+  first. The backup skips (and stops on) a file that has a second name (a hard link).
 - The Windows folder and user profiles are off-limits unless you tick **system folders too** for that step.
 
 Tick **Secret file** when you add a key or password file to the library. It's held in memory while it uploads, then
 stored encrypted with DPAPI for your Windows user (1 MB max). It's only decrypted for the moment it's sent, and it can
 only be copied with *administrators only* access. Another Windows user (or another PC) can't decrypt it; just add it
 again there.
+
+Two more things about secret files:
+
+- They're only sent over an **encrypted SMB connection**. If the machine doesn't encrypt SMB, the step fails and
+  nothing is sent. Turn it on on the targets, e.g. `Set-SmbServerConfiguration -EncryptData $true -Force` (in a
+  startup script or a one-off PowerShell step).
+- The library doesn't keep a hash of the clear text (a short password could be guessed back from it). The SHA-256
+  you see is the encrypted file's.
 
 Before anything starts, the confirmation lists every target computer by name. Read it. :)
 

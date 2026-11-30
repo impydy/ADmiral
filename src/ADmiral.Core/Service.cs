@@ -1218,8 +1218,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         Ev($"Package: {(pkg.Name.Length > 0 ? pkg.Name : pkg.Id)} ({pkg.Id}) version {(pkg.Version.Length > 0 ? pkg.Version : "-")}"
            + (pkg.Kind == "winupdate" ? $", Windows build {pkg.OsBuild}" : ""));
         for (var i = 0; i < steps.Count; i++) Ev($"Step {i + 1}: {Chain.Describe(steps[i])}");
-        foreach (var (path, f) in files) Ev($"File: {path}, SHA-256 {f.Sha} (checked again before sending)" + (f.Kb is not null ? $", {f.Kb} for {f.OsBuild}" : "")
-                                            + (f.Stored is not null ? ", secret: stored encrypted, decrypted only to send it" : ""));
+        foreach (var (path, f) in files) Ev($"File: {path}, SHA-256 {f.Sha}" + (f.Stored is not null ? " of the encrypted file" : "") + " (checked again before sending)"
+                                            + (f.Kb is not null ? $", {f.Kb} for {f.OsBuild}" : "")
+                                            + (f.Stored is not null ? ", secret: stored encrypted, decrypted only to send it, over an encrypted SMB connection only" : ""));
         Ev($"Timeout per step: {timeout} s" + (wu ? $" (a Windows update step: at least {WinUpdate.MinTimeoutSeconds} s)" : ""));
         if (single is null) Ev(ChainFingerprintPrefix + ChainFingerprint(steps));
         Ev($"Targets ({targets.Count}): " + string.Join(", ", targets.Select(t => t.Item2)));
@@ -1385,12 +1386,16 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
                     if (f.Stored is null)
                         return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-f1.bin", f.Local, Sha256: f.Sha)],
                             (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(f.Local), f.Sha, opt, run, o, tmp), onStep, timeout);
-                    // a secret file: decrypted (and checked) for this one send, the clear text is wiped right after
-                    var plain = Pkg(() => PackageLibrary.OpenSecret(Secrets.Protector, File.ReadAllBytes(f.Local), f.Sha, s.File!));
+                    // a secret file: decrypted (and checked) for this one send, the clear text is wiped right after. Its
+                    // hash is worked out here, for the computer's check only (the register keeps none), and it goes over
+                    // an encrypted SMB connection only
+                    var plain = Pkg(() => PackageLibrary.OpenSecret(Secrets.Protector, File.ReadAllBytes(f.Local), f.Stored, s.File!));
                     try
                     {
+                        var want = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(plain));
                         return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-f1.bin", Bytes: plain)],
-                            (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(f.Local), f.Sha, opt, run, o, tmp), onStep, timeout);
+                            (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], s.Path!, Path.GetFileName(f.Local), want, opt, run, o, tmp), onStep, timeout,
+                            requireEncryption: true);
                     }
                     finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(plain); }
                 }

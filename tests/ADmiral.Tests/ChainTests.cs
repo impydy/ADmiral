@@ -180,6 +180,51 @@ public sealed class ChainTests : IDisposable
     }
 
     [Fact]
+    public void KeepingAnExistingFileTrustsOnlyAnAdministratorsOne()
+    {
+        // overwrite=false where others can create files: a file a user put there first is not taken as the step's
+        var copy = Chain.CopyScript("src", @"C:\Data", "a.cfg", new string('c', 64), new Chain.CopyOptions(Overwrite: false), "r", "o", "t");
+        var keep = copy[copy.IndexOf("-not $overwrite", StringComparison.Ordinal)..];
+        Assert.Contains("if (Test-OthersCreate $dir)", keep);
+        Assert.Contains("GetOwner([Security.Principal.SecurityIdentifier])", keep);
+        Assert.Contains("Test-AdminSid $eo", keep);
+        Assert.Contains("LinkType", keep);
+        Assert.True(keep.IndexOf("Test-OthersCreate", StringComparison.Ordinal) < keep.IndexOf("Already there, kept", StringComparison.Ordinal));
+        Assert.Equal("", PowerShellTests.ParseErrors(copy));
+        Assert.Equal("", PowerShellTests.Ps7Syntax(copy));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    public void ASecretIsSentOverAnEncryptedSmbConnectionOnly(bool? encrypted, bool sent)
+    {
+        var be = new FakeTarget
+        {
+            SmbEncrypted = encrypted,
+            OnRun = (t, _) =>
+            {
+                var b = t.Files.Keys.First(k => k.EndsWith(".ps1", StringComparison.Ordinal))[..^4];
+                t.Files[b + ".run"] = "started"u8.ToArray();
+                t.Files[b + ".out"] = Encoding.UTF8.GetBytes(new JsonObject { ["exit"] = 0, ["error"] = "", ["seconds"] = 1, ["output"] = "ok" }.ToJsonString());
+            },
+        };
+        RemoteRunResult Run() => Chain.RunRemote("pc1", Creds, new CollectSettings { CleanupDelay = 0 },
+            [new Chain.Payload("-f1.bin", Bytes: "top secret"u8.ToArray())],
+            (p, run, o, tmp) => Chain.CopyScript(p["-f1.bin"], @"C:\Data", "a.key", new string('c', 64), new Chain.CopyOptions(AdminsOnly: true), run, o, tmp),
+            (_, _) => { }, 60, be.Backend, requireEncryption: true);
+        if (sent) Assert.Equal(0, Run().ExitCode);
+        else
+        {
+            Assert.Contains("SMB", Assert.Throws<DeployError>(Run).Message);
+            Assert.DoesNotContain(be.Put, p => p.EndsWith("-f1.bin", StringComparison.Ordinal));     // nothing was sent
+            Assert.Empty(be.Ran);
+        }
+        Assert.Empty(be.Files);
+    }
+
+    [Fact]
     public void DeleteNeverRemovesAFolderSwappedIn()
     {
         var del = Chain.DeleteScript(@"C:\Data\a.cfg", "r", "o", "t");

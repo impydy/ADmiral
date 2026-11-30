@@ -401,6 +401,16 @@ public static partial class Chain
         "    }",
         "    return $true",
         "  }",
+        // can somebody other than the administrators create files in the folder (Users in a ProgramData subfolder)?
+        "  function Test-OthersCreate([string]$p) {",
+        "    foreach ($r in (Get-Acl -LiteralPath $p).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
+        "      if ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
+        "      if ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }",
+        "      if (Test-AdminSid $r.IdentityReference.Value) { continue }",
+        "      if ($r.FileSystemRights.value__ -band 0x50000002) { return $true }",
+        "    }",
+        "    return $false",
+        "  }",
         "  function Test-PlainFile([string]$p) {",
         "    $i = Get-Item -LiteralPath $p -Force -ErrorAction Stop",
         "    if ($i.PSIsContainer -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw ('not a plain file: ' + $p) }",
@@ -480,6 +490,13 @@ public static partial class Chain
             "    $exists = Test-Path -LiteralPath $dest",
             "    if ($exists) { Test-PlainFile $dest }",
             "    if ($exists -and -not $overwrite) {",
+            // where others may create files, a file there may be theirs: it is kept only when an administrator owns it
+            // and it has no other name (a planted hard link), else the step stops (nothing is replaced either)
+            "      if (Test-OthersCreate $dir) {",
+            "        $eo = (Get-Acl -LiteralPath $dest).GetOwner([Security.Principal.SecurityIdentifier]).Value",
+            "        if (-not (Test-AdminSid $eo)) { throw ('the existing file is owned by ' + $eo + ', not by an administrator, and others can create files in this folder: it is not kept as the step''s file - check it, delete it or let the step replace it: ' + $dest) }",
+            "        if ((Get-Item -LiteralPath $dest -Force).LinkType) { throw ('the existing file has another name too (a hard link), not kept: ' + $dest) }",
+            "      }",
             "      $out = 'Already there, kept as it is (the step does not replace it): ' + $dest",
             "    } else {",
             "      Copy-Into $src $part",
@@ -583,7 +600,8 @@ public static partial class Chain
     public static RemoteRunResult RunRemote(string host, SmbCreds creds, CollectSettings cfg, IReadOnlyList<Payload> payloads,
                                             Func<IReadOnlyDictionary<string, string>, string, string, string, string> buildScript,
                                             Action<string, int?> onStep, int timeoutSeconds = 600, PdqBackend? backend = null,
-                                            IReadOnlyList<string>? scratch = null, string? progressSuffix = null, Action<string>? onProgress = null)
+                                            IReadOnlyList<string>? scratch = null, string? progressSuffix = null, Action<string>? onProgress = null,
+                                            bool requireEncryption = false)
     {
         try { Remote.ValidateHost(host); }
         catch (CollectError exc) { throw new DeployError(exc.Message, exc); }
@@ -622,6 +640,8 @@ public static partial class Chain
         {
             try
             {
+                // a secret file goes over an encrypted SMB connection only: nothing is sent on a plain one
+                if (requireEncryption && sess.Encrypted() != true) throw new DeployError(I18n.T("err.smb_not_encrypted", ("host", host)));
                 onStep("copying", 0);
                 Pdq.MakeRunDir(sess, tag);
                 foreach (var p in payloads)

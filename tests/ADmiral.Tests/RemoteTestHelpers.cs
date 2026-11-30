@@ -212,8 +212,13 @@ internal sealed class FakeTarget : FakeClock, IRemoteFiles, IServiceControl
         Locked = false;
     }
 
+    /// <summary>What the session says about SMB encryption (null: cannot be told).</summary>
+    public bool? SmbEncrypted { get; set; }
+
     private sealed class Session(FakeTarget t) : IRemoteSession
     {
+        public bool? Encrypted() => t.SmbEncrypted;
+
         public void CreatePrivateDir(string shareDir)
         {
             Remote.ValidateShareDir(shareDir);

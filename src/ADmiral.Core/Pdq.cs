@@ -58,6 +58,10 @@ public interface IRemoteSession : IDisposable
 
     void DeleteFile(string sharePath);
     bool FileExists(string sharePath);
+
+    /// <summary>Is the SMB connection to the share encrypted (SMB 3 encryption)? null = cannot be told (then a send that
+    /// needs it is refused).</summary>
+    bool? Encrypted() => null;
 }
 
 /// <summary>SMB file access to targets (UNC paths to <c>\\host\ADMIN$</c> on Windows; fakes in tests).</summary>
@@ -713,6 +717,35 @@ public sealed class NativeRemoteFiles : IRemoteFiles
 [SupportedOSPlatform("windows")]
 internal sealed class NativeRemoteSession(string root, NetConnection? conn) : IRemoteSession
 {
+    /// <summary>Asks this computer's SMB client (Get-SmbConnection) whether every connection to the target's ADMIN$ is
+    /// encrypted: "encrypted", "plain" or "none". Run with Windows PowerShell from System32, the host as a literal.</summary>
+    public bool? Encrypted()
+    {
+        var host = root.TrimStart('\\').Split('\\')[0];
+        Remote.ValidateHost(host);
+        var script = $"$c = @(Get-SmbConnection -ServerName {Deploy.Q(host)} -ErrorAction Stop | Where-Object {{ $_.ShareName -eq 'ADMIN$' }}); "
+                     + "if ($c.Count -eq 0) { 'none' } elseif (@($c | Where-Object { -not $_.Encrypted }).Count -gt 0) { 'plain' } else { 'encrypted' }";
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+        };
+        foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script }) psi.ArgumentList.Add(a);
+        try
+        {
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(30_000)) { try { p.Kill(true); } catch (InvalidOperationException) { } return null; }
+            return stdout.Result.Trim() switch { "encrypted" => true, "plain" => false, _ => null };
+        }
+        catch (Exception exc) when (exc is Win32Exception or InvalidOperationException or IOException)
+        {
+            Log.Logger.LogDebug(exc, "SMB {Host}: could not tell whether the connection is encrypted", host);
+            return null;
+        }
+    }
+
     private string Full(string sharePath) => $@"{root}\{Remote.ValidateSharePath(sharePath)}";
 
     private string FullDir(string shareDir) => $@"{root}\{Remote.ValidateShareDir(shareDir)}";

@@ -21,7 +21,8 @@ public sealed class PackageFile
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
     /// <summary>installer: a file as it was added; secret: a key / password file, stored encrypted (see
-    /// <see cref="PackageLibrary.ReadSecret"/>) - <see cref="Size"/> and <see cref="Sha256"/> are the plain content's.</summary>
+    /// <see cref="PackageLibrary.ReadSecret"/>) - <see cref="Size"/> is the plain content's, <see cref="Sha256"/> the
+    /// encrypted file's: a hash of the clear text is kept nowhere (a short password could be guessed back from it).</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = "installer";
     /// <summary>secret: SHA-256 of the encrypted file on disk (what <see cref="PackageLibrary.Verify"/> checks).</summary>
     [JsonPropertyName("stored_sha256"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? StoredSha256 { get; set; }
@@ -163,10 +164,13 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
         finally { CryptographicOperations.ZeroMemory(inner); }
     }
 
-    /// <summary>The content of a stored secret file, checked against its registered SHA-256.</summary>
-    public static byte[] OpenSecret(ISecretProtector? protector, byte[] stored, string sha256, string name)
+    /// <summary>The content of a stored secret file: <paramref name="stored"/> (the encrypted file) is checked against its
+    /// registered SHA-256 (<paramref name="storedSha256"/>), then decrypted (DPAPI checks the blob itself too).</summary>
+    public static byte[] OpenSecret(ISecretProtector? protector, byte[] stored, string storedSha256, string name)
     {
         if (protector is null) throw new PackageError($"{name} is a secret file: it can only be read by ADmiral on Windows (DPAPI).");
+        if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(stored)), storedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new PackageError($"{name} does not match its registered SHA-256.");
         if (stored.Length <= SecretMagic.Length || !stored.AsSpan(0, SecretMagic.Length).SequenceEqual(SecretMagic))
             throw new PackageError($"{name} is not a secret file of ADmiral.");
         byte[] inner;
@@ -179,13 +183,7 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
         {
             if (inner.Length < SecretPurpose.Length || !inner.AsSpan(0, SecretPurpose.Length).SequenceEqual(SecretPurpose))
                 throw new PackageError($"{name} is not a secret file of ADmiral.");
-            var plain = inner[SecretPurpose.Length..];
-            if (Convert.ToHexStringLower(SHA256.HashData(plain)) != sha256)
-            {
-                CryptographicOperations.ZeroMemory(plain);
-                throw new PackageError($"{name} does not match its registered SHA-256.");
-            }
-            return plain;
+            return inner[SecretPurpose.Length..];
         }
         finally { CryptographicOperations.ZeroMemory(inner); }
     }
@@ -202,7 +200,7 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
     public byte[] ReadSecret(PackageFile rec)
     {
         if (rec.Kind != "secret") throw new PackageError($"{rec.Path} is not a secret file.");
-        return OpenSecret(Protector, System.IO.File.ReadAllBytes(File(rec.Path)), rec.Sha256, rec.Path);
+        return OpenSecret(Protector, System.IO.File.ReadAllBytes(File(rec.Path)), rec.StoredSha256 ?? "", rec.Path);
     }
 
     public const string Manifest = "packages.json";
@@ -386,6 +384,10 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
                 var data = JsonSerializer.Deserialize<PackageManifest>(System.IO.File.ReadAllBytes(ManifestPath)) ?? new PackageManifest();
                 data.Packages ??= [];
                 foreach (var p in data.Packages) { p.Files ??= []; p.Steps ??= []; }
+                // a secret file added by an earlier build kept its clear text's hash: it is replaced by the encrypted
+                // file's (in memory now, on disk with the next save)
+                foreach (var f in data.Packages.Where(p => p is not null).SelectMany(p => p.Files))
+                    if (f is { Kind: "secret", StoredSha256.Length: > 0 }) f.Sha256 = f.StoredSha256;
                 data.Packages.RemoveAll(p => p is null || string.IsNullOrEmpty(p.Id));
                 return data;
             }
@@ -710,7 +712,9 @@ public sealed partial class PackageUpload : IDisposable
             var actual = Convert.ToHexStringLower(_hash.GetHashAndReset());
             var sha1 = Convert.ToHexStringLower(_sha1.GetHashAndReset());
             if (_expected.Length > 0 && actual != _expected)
-                throw new PackageError($"SHA-256 mismatch for {Name}: the vendor's value is {_expected}, the file's is {actual}. The file was not added.");
+                throw new PackageError(plain is not null
+                    ? $"SHA-256 mismatch for {Name}: the file is not the one with the hash you gave. The file was not added."   // no hash of a secret is shown
+                    : $"SHA-256 mismatch for {Name}: the vendor's value is {_expected}, the file's is {actual}. The file was not added.");
             if (_wu is { Sha1.Length: > 0 } && sha1 != _wu.Sha1)
                 throw new PackageError($"SHA-1 mismatch for {Name}: the published value is {_wu.Sha1}, the file's is {sha1}. The file was not added.");
             // the Windows Update Catalog names its files <name>_<SHA-1>.msu: a name like that must match the content
@@ -759,7 +763,8 @@ public sealed partial class PackageUpload : IDisposable
                 entry.Files = entry.Files.Where(f => f.Path != rel).ToList();
                 entry.Files.Add(new PackageFile
                 {
-                    Path = rel, Version = version, Added = PackageLibrary.Now(), Size = Size, Sha256 = actual, Kind = plain is null ? "installer" : "secret",
+                    // a secret file's register holds the encrypted file's hash only, never the clear text's
+                    Path = rel, Version = version, Added = PackageLibrary.Now(), Size = Size, Sha256 = stored ?? actual, Kind = plain is null ? "installer" : "secret",
                     StoredSha256 = stored, VendorChecked = plain is null && isChecked, Sha1 = plain is null ? sha1 : null,
                     HashSource = plain is null ? source : null,
                 });

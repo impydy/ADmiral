@@ -55,12 +55,16 @@ public sealed class PackagesTests : IDisposable
         var e = UpSecret(l, "Corp.Tool", "client.key", key);
         var f = e.Files.Single();
         Assert.Equal("secret", f.Kind);
-        Assert.Equal(Sha(key), f.Sha256);                                   // the register knows the content's hash ...
         Assert.Equal(Encoding.UTF8.GetByteCount(key), f.Size);
         Assert.False(f.VendorChecked);
         Assert.Null(f.Sha1);
         var stored = File.ReadAllBytes(l.File(f.Path));
-        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(stored)), f.StoredSha256);   // ... and of the encrypted file
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(stored)), f.StoredSha256);
+        // the register keeps the encrypted file's hash only: the clear text's (a short password could be guessed back
+        // from it) is nowhere in the library
+        Assert.Equal(f.StoredSha256, f.Sha256);
+        foreach (var file in Directory.EnumerateFiles(l.Folder, "*", SearchOption.AllDirectories))
+            Assert.DoesNotContain(Sha(key), File.ReadAllText(file, Encoding.Latin1));
         Assert.True(stored.AsSpan().StartsWith("ADMSEC1\n"u8));
         Assert.DoesNotContain("PRIVATE KEY", Encoding.Latin1.GetString(stored));
         // nothing in clear text anywhere in the library (no temporary upload left behind either)
@@ -102,10 +106,39 @@ public sealed class PackagesTests : IDisposable
         // another DPAPI blob of ADmiral (e.g. a password of secrets.json) passed off as the package file
         var p = new XorProtector();
         var foreignBlob = (byte[])[.. "ADMSEC1\n"u8.ToArray(), .. p.Protect("ldap password"u8.ToArray())];
-        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, foreignBlob, Sha("ldap password"), "x"));
-        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, p.Protect("ldap password"u8.ToArray()), Sha("ldap password"), "x"));
-        Assert.Equal("ok"u8.ToArray(), PackageLibrary.OpenSecret(p, PackageLibrary.SealSecret(p, "ok"u8), Sha("ok"), "x"));
-        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, PackageLibrary.SealSecret(p, "ok"u8), Sha("other"), "x"));
+        static string H(byte[] b) => Convert.ToHexStringLower(SHA256.HashData(b));
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, foreignBlob, H(foreignBlob), "x"));
+        var bare = p.Protect("ldap password"u8.ToArray());
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, bare, H(bare), "x"));
+        var ok = PackageLibrary.SealSecret(p, "ok"u8);
+        Assert.Equal("ok"u8.ToArray(), PackageLibrary.OpenSecret(p, ok, H(ok), "x"));
+        // the encrypted file is checked against its registered hash before it is decrypted
+        Assert.Throws<PackageError>(() => PackageLibrary.OpenSecret(p, ok, H(PackageLibrary.SealSecret(p, "other"u8)), "x"));
+    }
+
+    [Fact]
+    public void Secret_files_of_an_earlier_build_lose_their_clear_text_hash()
+    {
+        var l = SecretLib();
+        var f = UpSecret(l, "Corp.Tool", "a.key", "pw1").Files[0];
+        var manifest = Path.Combine(l.Folder, PackageLibrary.Manifest);
+        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace(f.Sha256, Sha("pw1")).Replace($"\"stored_sha256\": \"{Sha("pw1")}\"", $"\"stored_sha256\": \"{f.StoredSha256}\""));
+        Assert.Contains(Sha("pw1"), File.ReadAllText(manifest));
+        var again = l.Get("Corp.Tool")!.Files[0];
+        Assert.Equal(f.StoredSha256, again.Sha256);
+        Assert.Equal("pw1", Encoding.UTF8.GetString(l.ReadSecret(again)));
+        l.Save(l.Load());
+        Assert.DoesNotContain(Sha("pw1"), File.ReadAllText(manifest));
+    }
+
+    [Fact]
+    public void A_secret_hash_mismatch_does_not_show_the_hash()
+    {
+        var l = SecretLib();
+        using var u = l.Upload("Corp.Tool", "a.key", sha256: Sha("expected"), secret: true);
+        u.Write("pw1"u8);
+        var msg = Assert.Throws<PackageError>(() => u.Commit()).Message;
+        Assert.DoesNotContain(Sha("pw1"), msg);
     }
 
     [Fact]
