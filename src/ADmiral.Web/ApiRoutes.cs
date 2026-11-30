@@ -252,11 +252,12 @@ public static partial class WebApp
             SetBodyLimit(ctx, PackageLibrary.MaxUploadBytes);
             var id = QueryStr(ctx, "id");
             var name = QueryStr(ctx, "name");
+            var secret = QueryStr(ctx, "secret", "") == "1";
             // kind=winupdate: a Windows update for one build (os_build, kb, version = the build version it brings, digest)
             using var up = QueryStr(ctx, "kind", "") == "winupdate"
                 ? a.UploadWinUpdate(QueryStr(ctx, "os_build"), QueryStr(ctx, "kb"), QueryStr(ctx, "version"), name, QueryStr(ctx, "digest", ""))
                 : a.UploadPackage(id, name, QueryStr(ctx, "version", ""), QueryStr(ctx, "title", ""), QueryStr(ctx, "sha256", ""),
-                                secret: QueryStr(ctx, "secret", "") == "1");
+                                secret: secret);
             var buf = new byte[256 * 1024];
             try
             {
@@ -267,6 +268,11 @@ public static partial class WebApp
             catch (PackageError exc)
             {
                 throw new ArgumentException(exc.Message, exc);
+            }
+            finally
+            {
+                // a secret file's clear text passed through this buffer
+                if (secret) System.Security.Cryptography.CryptographicOperations.ZeroMemory(buf);
             }
             return J(Obj(("ok", true)), 201);
         });

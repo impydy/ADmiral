@@ -115,6 +115,22 @@ public sealed class PackagesTests : IDisposable
         var e = Up(l, "Corp.Tool", "setup.msi", "msi", "1.0", sha: Sha("msi"));
         Assert.True(e.SourceHashChecked);
         Assert.True(UpSecret(l, "Corp.Tool", "a.key", "secret").SourceHashChecked);
+        // a package of secret files only: nothing in it was compared with a published hash
+        Assert.False(UpSecret(l, "Corp.Keys", "b.key", "secret").SourceHashChecked);
+    }
+
+    [Fact]
+    public void Secret_upload_buffer_does_not_grow()
+    {
+        // a growing MemoryStream would leave copies of the clear text in the buffers it outgrew
+        var l = SecretLib();
+        using var u = l.Upload("Corp.Tool", "a.key", secret: true);
+        var f = typeof(PackageUpload).GetField("_file", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var ms = Assert.IsType<MemoryStream>(f.GetValue(u));
+        var buf = ms.GetBuffer();
+        for (var i = 0; i < 64; i++) u.Write(new byte[16 * 1024]);
+        Assert.Same(buf, ms.GetBuffer());
+        Assert.Equal(PackageLibrary.MaxSecretBytes, ms.Capacity);
     }
 
     [Fact]

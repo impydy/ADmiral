@@ -149,8 +149,44 @@ public sealed class ChainTests : IDisposable
     [InlineData("CORP\\a;b")]
     [InlineData("a\\b\\c")]
     [InlineData("'; whoami")]
+    [InlineData("S-1-01-0")]                                          // Everyone, written with a leading zero
+    [InlineData("S-1-5-021-1-2-3-513")]
+    [InlineData("S-1-5-15")]                                          // This Organization
+    [InlineData("S-1-5-113")]                                         // every local account
+    [InlineData("S-1-18-1")]                                          // in nearly every Kerberos logon
+    [InlineData("S-1-5-64-10")]                                       // every NTLM logon
+    [InlineData("NT AUTHORITY\\This Organization")]
     public void BroadOrOddReadersAreRefused(string reader) =>
         Assert.ThrowsAny<ArgumentException>(() => CopyStep(acl: "admins", reader: reader));
+
+    [Fact]
+    public void ReaderSidsAreWrittenTheWindowsWay()
+    {
+        Assert.Equal("S-1-5-21-1-2-3-1105", CopyStep(acl: "admins", reader: "S-1-5-21-01-2-3-01105").Reader);
+        Assert.Equal("S-admin", CopyStep(acl: "admins", reader: "S-admin").Reader);    // a name that only looks like a SID
+        Assert.Equal("CORP\\Service", CopyStep(acl: "admins", reader: "CORP\\Service").Reader);
+    }
+
+    [Fact]
+    public void BackupReadsTheOldFileOnlyThroughItsOwnName()
+    {
+        var copy = Chain.CopyScript("src", @"C:\Data", "a.cfg", new string('c', 64), new Chain.CopyOptions(Backup: true), "r", "o", "t");
+        Assert.Contains("Copy-Backup $dest $bak", copy);
+        Assert.DoesNotContain("Copy-Into $dest $bak", copy);
+        // held open without delete sharing, and refused when the file has another name (a planted hard link)
+        Assert.Contains("[IO.FileShare]::Read)", copy);
+        Assert.Contains("$it.LinkType", copy);
+        Assert.Equal("", PowerShellTests.ParseErrors(copy));
+    }
+
+    [Fact]
+    public void DeleteNeverRemovesAFolderSwappedIn()
+    {
+        var del = Chain.DeleteScript(@"C:\Data\a.cfg", "r", "o", "t");
+        Assert.DoesNotContain("Remove-Item -LiteralPath $p", del);
+        Assert.Contains("[IO.File]::Delete($p)", del);
+        Assert.Equal("", PowerShellTests.ParseErrors(del));
+    }
 
     [Fact]
     public void SecretFilesAreOnlyCopiedForAdministrators()

@@ -100,13 +100,24 @@ public static partial class Chain
     /// the resolved SID again (names are translated there, in any language).</summary>
     public static readonly IReadOnlyList<string> BroadSids =
     [
-        "S-1-1-0", "S-1-2-0", "S-1-2-1", "S-1-5-1", "S-1-5-2", "S-1-5-4", "S-1-5-7", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546", "S-1-15-2-1",
+        "S-1-1-0", "S-1-2-0", "S-1-2-1", "S-1-5-1", "S-1-5-2", "S-1-5-3", "S-1-5-4", "S-1-5-6", "S-1-5-7", "S-1-5-11", "S-1-5-13", "S-1-5-14",
+        "S-1-5-15", "S-1-5-113", "S-1-5-1000", "S-1-5-32-545", "S-1-5-32-546", "S-1-5-64-10", "S-1-5-64-14", "S-1-5-64-21", "S-1-5-65-1",
+        "S-1-15-2-1", "S-1-15-2-2", "S-1-18-1", "S-1-18-2",
     ];
 
     private static readonly HashSet<string> BroadNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Everyone", "Users", "Authenticated Users", "Guests", "Interactive", "Domain Users", "Domain Guests", "Domain Computers", "Anonymous Logon",
+        // (one-word built-ins like NETWORK or SERVICE could be real account names here: the computer refuses their SIDs)
+        "Console Logon", "Terminal Server User", "Remote Interactive Logon", "This Organization",
+        "Other Organization", "Local account", "NTLM Authentication", "SChannel Authentication", "Digest Authentication",
+        "This Organization Certificate", "All Application Packages", "All Restricted Application Packages",
+        "Authentication authority asserted identity", "Service asserted identity",
     };
+
+    /// <summary>A SID string as Windows writes it (no leading zeros): S-1-01-0 is S-1-1-0.</summary>
+    private static string CanonicalSid(string sid) =>
+        "S-" + string.Join("-", sid.Split('-').Skip(1).Select(n => ulong.Parse(n, System.Globalization.CultureInfo.InvariantCulture)));
 
     /// <summary>The extra reader of a copy with acl "admins": DOMAIN\name, name or a SID; never a group of (nearly) everybody.</summary>
     public static string? ValidReader(string? reader)
@@ -117,10 +128,11 @@ public static partial class Chain
         try { shape = ReaderRe().IsMatch(r); }
         catch (RegexMatchTimeoutException) { shape = false; }
         var bare = r[(r.LastIndexOf('\\') + 1)..];
-        if (!shape || BroadSids.Contains(r.ToUpperInvariant()) || BroadNames.Contains(bare)
-            || Regex.IsMatch(r, @"^S-1-5-21-\d+-\d+-\d+-51[345]$", RegexOptions.IgnoreCase))
+        var sid = shape && Regex.IsMatch(r, @"^S-1-[0-9]{1,10}(?:-[0-9]{1,10}){1,14}$", RegexOptions.IgnoreCase) ? CanonicalSid(r) : null;
+        if (!shape || (sid is not null && (BroadSids.Contains(sid) || Regex.IsMatch(sid, @"^S-1-5-21-\d+-\d+-\d+-51[345]$")))
+            || BroadNames.Contains(bare))
             throw new ArgumentException(I18n.T("err.chain_reader", ("reader", r)));
-        return r.StartsWith("s-", StringComparison.Ordinal) ? r.ToUpperInvariant() : r;
+        return sid ?? r;
     }
 
     private static string ValidScript(string? script)
@@ -448,6 +460,17 @@ public static partial class Chain
             "    try { $o = New-File $to; try { $i.CopyTo($o) } finally { $o.Dispose() } } finally { $i.Dispose() }",
             "  }",
             "  function Get-Sha([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }",
+            // the existing file is read for the backup through a handle that shares no delete (its name cannot be removed
+            // or swapped meanwhile) and only when it has this one name: a hard link a user planted to a file only SYSTEM
+            // can read would otherwise have its content copied into a backup the folder lets the user read
+            "  function Copy-Backup([string]$from, [string]$to) {",
+            "    $i = New-Object IO.FileStream($from, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
+            "    try {",
+            "      $it = Get-Item -LiteralPath $from -Force -ErrorAction Stop",
+            "      if ($it.PSIsContainer -or ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $it.LinkType) { throw ('a link (more than one name), not backed up: ' + $from) }",
+            "      $o = New-File $to; try { $i.CopyTo($o) } finally { $o.Dispose() }",
+            "    } finally { $i.Dispose() }",
+            "  }",
             "  [void](Open-Dir $dir $true)",
             "  $dest = $dir + '\\' + $name",
             "  $bak = $dest + '.admiral-bak'",
@@ -466,7 +489,7 @@ public static partial class Chain
             "        if ((Get-Sha $dest) -eq $want) { $note += 'same content as before' }",
             "        if ($backup) {",
             "          if (Test-Path -LiteralPath $bak) { Test-PlainFile $bak; [IO.File]::Delete($bak) }",
-            "          Copy-Into $dest $bak",
+            "          Copy-Backup $dest $bak",
             "          $note += 'the previous file is kept as ' + $bak",
             "        }",
             "        try { [IO.File]::Delete($dest) } catch { throw ('the existing file cannot be replaced (read-only or in use?): ' + $_.Exception.Message) }",
@@ -492,8 +515,16 @@ public static partial class Chain
         "  $parent = $p.Substring(0, $p.LastIndexOf('\\'))",
         "  if ($parent.Length -lt 3) { throw ('not a file in a folder: ' + $p) }",
         "  if (-not (Open-Dir $parent $false)) { $out = 'Not present: ' + $p }",
-        "  elseif (Test-Path -LiteralPath $p -PathType Container) { throw ('is a folder, not a file: ' + $p) }",
-        "  elseif (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; $out = 'Deleted ' + $p } else { $out = 'Not present: ' + $p }",
+        "  else {",
+        // a file-only delete: a folder or junction swapped in after the check makes it fail instead of removing a folder
+        "    $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue",
+        "    if (-not $i) { $out = 'Not present: ' + $p }",
+        "    elseif ($i.PSIsContainer) { throw ('is a folder, not a file: ' + $p) }",
+        "    else {",
+        "      if ($i.Attributes -band [IO.FileAttributes]::ReadOnly) { $i.Attributes = $i.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }",
+        "      [IO.File]::Delete($p); $out = 'Deleted ' + $p",
+        "    }",
+        "  }",
         "  $code = 0"), run, out_, tmp);
 
     /// <summary>Run the uploaded script file (PowerShell or cmd) and keep its output and exit code.</summary>

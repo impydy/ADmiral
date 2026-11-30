@@ -191,7 +191,12 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
     }
 
     /// <summary>Every file has been compared with a published hash (secret files have none: they are left out).</summary>
-    internal static bool SourceChecked(PackageEntry entry) => entry.Files.Where(f => f.Kind != "secret").All(f => f.VendorChecked);
+    internal static bool SourceChecked(PackageEntry entry)
+    {
+        // a package of secret files only has nothing that was compared: it is not "checked"
+        var files = entry.Files.Where(f => f.Kind != "secret").ToList();
+        return files.Count > 0 && files.All(f => f.VendorChecked);
+    }
 
     /// <summary>The plain content of a secret file of the library (decrypted, checked against the register).</summary>
     public byte[] ReadSecret(PackageFile rec)
@@ -668,7 +673,9 @@ public sealed partial class PackageUpload : IDisposable
         Directory.CreateDirectory(dl);
         _tmp = Path.Combine(dl, $"upload-{Guid.NewGuid():N}-{PackageLibrary.Safe(name)}");
         // a secret file is kept in memory until it is encrypted: its clear text never reaches the disk
-        _file = secret ? new MemoryStream() : new FileStream(_tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        // (its full size is reserved at once: a growing MemoryStream would leave copies of the clear text behind in
+        // the buffers it outgrew, which nothing wipes)
+        _file = secret ? new MemoryStream(PackageLibrary.MaxSecretBytes) : new FileStream(_tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
     }
 
     public void Write(ReadOnlySpan<byte> chunk)
