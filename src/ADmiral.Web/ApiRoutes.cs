@@ -15,8 +15,8 @@ namespace ADmiral.Web;
 // The routes of web.py, one by one (same paths, methods, request and response shapes).
 public static partial class WebApp
 {
-    private static readonly string[] JobKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "scan", "collect", "full"];
-    private static readonly string[] NonScanKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "deploy", "wuinstall", "message", "power"];
+    private static readonly string[] JobKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "scan", "collect", "full"];
+    private static readonly string[] NonScanKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "deploy", "wuinstall", "message", "power"];
     private static readonly string[] ServiceActions = ["install", "enable", "disable", "delete"];
     private static readonly string[] FleetKinds = ["static", "dynamic"];
     private static readonly string[] PrinterFields =
@@ -222,6 +222,7 @@ public static partial class WebApp
                 "sync" => p => a.Sync.Run(p),
                 "ad-users" => p => a.SyncAdUsers(p, baseDn),
                 "vulns" => p => a.RefreshVulns(p),
+                "choco" => p => a.ChocoCheck(p, b?.OptStr("package_id")),
                 "updates" => p => a.RefreshUpdates(p),
                 "scan" => p => a.Scan(fleetId, p, ids),
                 "collect" => p => a.Collect(fleetId, p, ids),
@@ -305,6 +306,13 @@ public static partial class WebApp
         {
             var b = await JsonBody.ReadAsync(ctx);
             return J(a.PackageCatalogCheck(b.Str("id"), b.Str("file")));
+        });
+        // Chocolatey: stable packages for a search term; set / remove the match of a library program (checked right away)
+        app.MapGet("/api/packages-choco-search", (HttpContext ctx) => J(a.ChocoSearch(QueryStr(ctx, "q"))));
+        app.MapPost("/api/packages-choco", async (HttpContext ctx) =>
+        {
+            var b = await JsonBody.ReadAsync(ctx);
+            return J(a.PackageChocoSet(b.Str("id"), b.Str("choco", ""), b.Str("arch", ""), b.Str("lang", "")));
         });
         app.MapPost("/api/packages-steps", async (HttpContext ctx) =>
         {

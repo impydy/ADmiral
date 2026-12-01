@@ -297,6 +297,99 @@ async function pkCatalog(id, file, auto = false) {
   }
 }
 
+/* ---------------------------------------------------------------- Chocolatey matches
+   A program package can be matched to a Chocolatey package (the "Chocolatey check" job does it by name where the hit
+   is certain; here by hand: the package's page URL / ID, or a pick from the search). The check reads the newest
+   stable version and the installer links of the package for the bitness and language set. Nothing is downloaded. */
+const pkChocoPage = (id) => `https://community.chocolatey.org/packages/${encodeURIComponent(id)}`;
+
+function pkChocoBadge(p) {
+  const c = p.choco;
+  if (!c) return "";
+  const tip = tText("pk.ch.tip", { id: c.id, v: c.latest || "?", d: c.checked ? fmtDate(c.checked) : "–" }) + (c.error ? `\n${c.error}` : "");
+  if (!c.latest) return ` <span class="st-bad" title="${esc(tip)}">${esc(t("pk.ch.failed"))}</span>`;
+  const warn = c.error ? ` <span class="st-bad" title="${esc(c.error)}">!</span>` : "";
+  if (c.newer) return ` <span class="chip st-warn" title="${esc(tip)}">${esc(tText("pk.ch.newer", { v: c.latest_app || c.latest }))}</span>${warn}`;
+  if (c.newer === false) return ` <span class="st-ok" title="${esc(tip)}">${esc(t("pk.ch.current"))}</span>${warn}`;
+  return ` <span class="faint" title="${esc(tip)}">${esc(tText("pk.ch.latest", { v: c.latest_app || c.latest }))}</span>${warn}`;
+}
+
+/* What the match found: the version, and the installer links (text only: they are not opened from here). */
+function pkChocoInfo(c) {
+  if (!c?.id) return `<div class="faint">${esc(t("pk.ch.none"))}</div>`;
+  const head = `<div><b>${esc(t("pk.ch.matched"))}</b> <a href="#" data-url="${esc(pkChocoPage(c.id))}">${esc(c.id)}</a>${c.title && c.title !== c.id ? ` – ${esc(c.title)}` : ""}
+    <span class="faint">· ${esc(t(c.manual ? "pk.ch.manual" : "pk.ch.auto"))}</span></div>`;
+  const app = c.latest_app || c.latest;
+  const extra = [app !== c.latest ? tText("pk.ch.pkgver", { pkg: c.latest }) : "", c.published ? fmtDate(c.published) : ""].filter(Boolean).join(", ");
+  const ver = c.latest ? `<div>${esc(tText("pk.ch.stable", { v: app }))}${extra ? ` <span class="faint">(${esc(extra)})</span>` : ""}
+    ${c.newer ? ` <span class="st-warn">${esc(t("pk.ch.is_newer"))}</span>` : c.newer === false ? ` <span class="st-ok">${esc(t("pk.ch.current"))}</span>` : ""}</div>` : "";
+  const links = (c.links || []).map((l) => `<div style="margin-top:4px"><span class="chip">${esc(l.arch === "x64" ? "64 bit" : "32 bit")}</span><span class="mono" style="user-select:text;word-break:break-all">${esc(l.url)}</span>
+    ${l.sha256 ? `<div class="faint mono" style="user-select:text">SHA-256 ${esc(l.sha256)}</div>` : ""}</div>`).join("");
+  const notes = [
+    c.links?.length ? "" : t(c.embedded ? "pk.ch.embedded" : "pk.ch.nolinks"),
+    c.lang_unmatched ? tText("pk.ch.lang_unmatched", { lang: c.lang }) : "",
+  ].filter(Boolean).map((x) => `<div class="faint" style="margin-top:4px">${esc(x)}</div>`).join("");
+  const err = c.error ? `<div class="st-bad" style="margin-top:4px">${esc(c.error)}</div>` : "";
+  const when = c.checked ? `<div class="faint" style="margin-top:4px">${esc(tText("pk.ch.checked", { d: fmtDate(c.checked) }))}</div>` : "";
+  return head + ver + (links ? `<div style="margin-top:6px"><b>${esc(t("pk.ch.links"))}</b>${links}</div>` : "") + notes + err + when;
+}
+
+function pkChocoDialog(id) {
+  const p = PK.data?.packages.find((x) => x.id === id);
+  if (!p) return;
+  const c = p.choco || {};
+  const box = dialog(tText("pk.ch.title", { name: p.name }), `
+    <div class="callout" id="pkc-cur" style="margin:0 0 8px;display:block">${pkChocoInfo(p.choco)}</div>
+    <label class="fld"><span>${esc(t("pk.ch.url"))}</span><input id="pkc-url" type="text" class="mono" value="${esc(c.id ? pkChocoPage(c.id) : "")}" placeholder="https://community.chocolatey.org/packages/firefox"></label>
+    <div style="display:flex;gap:10px">
+      <label class="fld" style="flex:1"><span>${esc(t("pk.ch.arch"))}</span><select id="pkc-arch">
+        <option value="">${esc(t("pk.ch.arch_any"))}</option><option value="x64">64 bit (x64)</option><option value="x86">32 bit (x86)</option></select></label>
+      <label class="fld" style="flex:1"><span>${esc(t("pk.ch.lang"))}</span><input id="pkc-lang" type="text" placeholder="hu, en-US" value="${esc(c.lang || "")}"></label></div>
+    <div class="fld"><span>${esc(t("pk.ch.search"))}</span><div style="display:flex;gap:8px"><input id="pkc-q" type="search" style="flex:1" value="${esc(p.name)}">
+      <button class="btn" type="button" id="pkc-find">${esc(t("pk.ch.find"))}</button></div></div>
+    <div id="pkc-res"></div>
+    <div class="faint" style="margin-top:6px">${esc(t("pk.ch.hint"))}</div>`,
+    `<button class="btn" data-dclose>${esc(t("d.cancel"))}</button>${c.id ? `<button class="btn" id="pkc-clear">${esc(t("pk.ch.clear"))}</button>` : ""}
+     <button class="btn primary" id="pkc-ok">${esc(t("pk.ch.save"))}</button>`);
+  $("#pkc-arch", box).value = c.arch || "";
+  bindLinks(box);
+  const find = () => guard(async () => {
+    const q = $("#pkc-q", box).value.trim();
+    if (!q) return;
+    const res = $("#pkc-res", box);
+    res.innerHTML = `<div class="faint">${esc(t("pk.ch.searching"))}</div>`;
+    const list = await api("GET", `/api/packages-choco-search?q=${encodeURIComponent(q)}`).catch((e) => { res.innerHTML = ""; throw e; });
+    res.innerHTML = list.length
+      ? `<div class="grid-wrap" style="max-height:30vh;overflow:auto"><table class="grid"><thead><tr><th>${esc(t("pk.ch.c_id"))}</th><th>${esc(t("pk.ch.c_title"))}</th><th>${esc(t("pk.col.version"))}</th><th>${esc(t("pk.ch.c_dl"))}</th><th></th></tr></thead><tbody>
+        ${list.map((x) => `<tr><td class="mono"><a href="#" data-url="${esc(x.url)}">${esc(x.id)}</a></td><td>${esc(x.title)}</td><td>${esc(x.version)}</td><td class="num">${esc(String(x.downloads))}</td>
+          <td><button class="btn" type="button" data-pick="${esc(x.id)}">${esc(t("pk.ch.use"))}</button></td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="faint">${esc(t("pk.ch.no_hits"))}</div>`;
+    bindLinks(res);
+    $$("[data-pick]", res).forEach((b) => (b.onclick = () => { $("#pkc-url", box).value = pkChocoPage(b.dataset.pick); $("#pkc-url", box).focus(); }));
+  });
+  $("#pkc-find", box).onclick = find;
+  $("#pkc-q", box).onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } };
+  const save = (choco) => guard(async () => {
+    const btn = $("#pkc-ok", box);
+    btn.disabled = true;
+    try {
+      const e = await api("POST", "/api/packages-choco", { id, choco, arch: $("#pkc-arch", box).value, lang: $("#pkc-lang", box).value.trim() });
+      closeDialog();
+      const r = e.choco;
+      toast(!r ? t("pk.ch.cleared") : r.newer ? tText("pk.ch.saved_newer", { v: r.latest_app || r.latest }) : tText("pk.ch.saved", { v: r.latest_app || r.latest }));
+      await pkLoad();
+    } finally { btn.disabled = false; }
+  });
+  $("#pkc-ok", box).onclick = () => {
+    const v = $("#pkc-url", box).value.trim();
+    if (!v) return $("#pkc-url", box).focus();
+    save(v);
+  };
+  const clr = $("#pkc-clear", box);
+  if (clr) clr.onclick = () => save("");
+  if (!c.id) find();
+}
+
 /* ---------------------------------------------------------------- the page */
 function pkFilesRow(p) {
   const wu = p.kind === "winupdate";
@@ -319,11 +412,12 @@ function pkFilesRow(p) {
 function pkRow(p) {
   const wu = p.kind === "winupdate";
   const files = PK.open.has(p.id) ? pkFilesRow(p) : "";
-  const ver = `${esc(p.version)}${!wu && p.versions.length > 1 ? ` <span class="faint">${esc(tText("pk.n_versions", { n: p.versions.length }))}</span>` : ""}`;
+  const ver = `${esc(p.version)}${!wu && p.versions.length > 1 ? ` <span class="faint">${esc(tText("pk.n_versions", { n: p.versions.length }))}</span>` : ""}${wu ? "" : pkChocoBadge(p)}`;
   return `<tr data-pk="${esc(p.id)}"><td class="rn"></td><td>${icon(wu ? "patch" : "package", 16)}${esc(p.name)}</td><td class="mono">${esc(p.id)}</td><td>${esc(p.publisher)}</td><td>${ver}</td>
     <td class="num">${p.files.length ? esc(pkSize(p.size)) : ""}</td><td>${esc(fmtDate(p.downloaded))}</td><td>${pkState(p)}</td>
     <td class="nowrap">${wu ? `<button class="btn" data-pkact="compat" data-id="${esc(p.id)}"${p.files.length ? "" : " disabled"} title="${esc(t("pk.wu.compat_tip"))}">${esc(t("pk.wu.compat_btn"))}</button> `
-                           : `<button class="btn" data-pkact="addfile" data-id="${esc(p.id)}">${esc(t("pk.addfile_row"))}</button> `}
+                           : `<button class="btn" data-pkact="addfile" data-id="${esc(p.id)}">${esc(t("pk.addfile_row"))}</button>
+                              <button class="btn" data-pkact="choco" data-id="${esc(p.id)}" title="${esc(t("pk.ch.row_tip"))}">${esc(t("pk.ch.row"))}</button> `}
     <button class="btn" data-pkact="verify" data-id="${esc(p.id)}"${p.files.length ? "" : " disabled"}>${esc(t("pk.verify"))}</button>
     <button class="btn" data-pkact="remove" data-id="${esc(p.id)}">${esc(t("pk.remove"))}</button></td></tr>${files}`;
 }
@@ -399,11 +493,13 @@ function renderPackagesPage(el) {
      <button class="btn" data-pkhead="file">${icon("copy", 16)}${esc(t("pk.addfile"))}</button>
      <button class="btn" data-pkhead="wu" disabled title="${esc(t("pk.wu.need_query"))}">${icon("patch", 16)}${esc(t("pk.wu.btn"))}</button>
      <button class="btn" data-pkhead="verify">${esc(t("pk.verify_all"))}</button>
+     <button class="btn" data-pkhead="choco" title="${esc(t("pk.ch.btn_tip"))}">${icon("refresh", 16)}${esc(t("pk.ch.btn"))}</button>
      <input class="page-filter" id="pk-filter" type="search" placeholder="${esc(t("page.filter"))}" value="${esc(PK.filter)}">`)
     + `<div class="faint mono" id="pk-info" style="padding:2px 10px"></div><div class="grid-wrap" id="pkgrid" tabindex="0"></div>`;
   $('[data-pkhead="file"]', el).onclick = () => pkPick();
   $('[data-pkhead="new"]', el).onclick = () => pkNewDialog();
   $('[data-pkhead="wu"]', el).onclick = () => pkWuDialog();
+  $('[data-pkhead="choco"]', el).onclick = () => startJob("choco");
   let tmr;
   $("#pk-filter", el).oninput = (e) => { clearTimeout(tmr); tmr = setTimeout(() => { PK.filter = e.target.value; drawPackages(); }, 120); };
   $('[data-pkhead="verify"]', el).onclick = () => guard(async () => {
@@ -418,6 +514,7 @@ function renderPackagesPage(el) {
       if (b.dataset.pkact === "addfile") return pkPick(id);
       if (b.dataset.pkact === "catalog") return pkCatalog(id, b.dataset.file);
       if (b.dataset.pkact === "compat") return pkCompatDialog(id);
+      if (b.dataset.pkact === "choco") return pkChocoDialog(id);
       if (b.dataset.pkact === "vendor") {
         const file = b.dataset.file;
         return guard(async () => {

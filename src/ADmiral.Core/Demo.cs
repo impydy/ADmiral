@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 
 namespace ADmiral.Core;
@@ -451,6 +452,34 @@ public static class Demo
                $"downloadInformation[0].files[0].digest = '{b1}';\ndownloadInformation[0].files[0].sha256 = '{b2}';\n" +
                $"downloadInformation[0].files[0].fileName = 'demo_{sha1Hex}.msu';\n";
     };
+
+    /// <summary>Chocolatey answers for the demo (nothing goes to the internet): every search finds the program under its
+    /// own name, and every package's newest stable version is 99.0 with a 32 and a 64 bit link.</summary>
+    public static ChocoFetch ChocoFetch()
+    {
+        static string Entry(string id) =>
+            $"<entry><title>{System.Security.SecurityElement.Escape(id)}</title><m:properties><d:Id>{System.Security.SecurityElement.Escape(id)}</d:Id>" +
+            $"<d:Title>{System.Security.SecurityElement.Escape(id)}</d:Title><d:Version>99.0</d:Version><d:IsPrerelease>false</d:IsPrerelease>" +
+            "<d:Authors>Demo</d:Authors><d:DownloadCount>1000</d:DownloadCount><d:Published>2026-01-01T00:00:00</d:Published></m:properties></entry>";
+        static string Feed(string? id) =>
+            "<feed xmlns='http://www.w3.org/2005/Atom' xmlns:m='http://schemas.microsoft.com/ado/2007/08/dataservices/metadata' " +
+            "xmlns:d='http://schemas.microsoft.com/ado/2007/08/dataservices'>" + (id is null ? "" : Entry(id)) + "</feed>";
+        return new ChocoFetch(url =>
+        {
+            var q = Uri.UnescapeDataString(url);
+            var m = Regex.Match(q, @"(?:searchTerm=|eq |id=)'([^']*)'");
+            var term = m.Success ? m.Groups[1].Value : "";
+            var id = q.Contains("searchTerm=", StringComparison.Ordinal) ? Chocolatey.ValidId(Chocolatey.NormalizeName(term)) : Chocolatey.ValidId(term);
+            return Feed(id);
+        }, _ =>
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            using (var w = new StreamWriter(zip.CreateEntry("tools/chocolateyInstall.ps1").Open()))
+                w.Write("$packageArgs = @{\n  url = 'https://example.com/demo/setup-99.0-x86.exe'\n  url64bit = 'https://example.com/demo/setup-99.0-x64.exe'\n}\n");
+            return ms.ToArray();
+        });
+    }
 
     public static DeployResult Deploy(string host, string localFile, string kind, string args, Action<string, int?> onStep, double delayScale = 1.0)
     {

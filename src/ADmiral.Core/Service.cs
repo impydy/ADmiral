@@ -818,6 +818,130 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         return new Row { ["ok"] = true, ["title"] = m.Title, ["file"] = m.FileName, ["url"] = m.Url };
     }
 
+    // ------------------------------------------------------------------ Chocolatey matches of the library's programs
+    /// <summary>Replaces the Chocolatey requests (tests).</summary>
+    internal ChocoFetch? ChocoFetchOverride { get; set; }
+
+    private ChocoFetch ChocoClient() => ChocoFetchOverride ?? (IsDemo ? Demo.ChocoFetch() : Chocolatey.MakeFetch(Settings.Proxy));
+
+    private static bool IsFetchFailure(Exception exc) =>
+        exc is HttpRequestException or IOException or TaskCanceledException or OperationCanceledException or InvalidOperationException
+            or PacError or UriFormatException or System.Xml.XmlException;
+
+    /// <summary>Stable Chocolatey packages for a search term (the match dialog).</summary>
+    public List<ChocoPackage> ChocoSearch(string term)
+    {
+        try { return Chocolatey.Search(term, ChocoClient()).Take(15).ToList(); }
+        catch (Exception exc) when (IsFetchFailure(exc))
+        {
+            throw new ArgumentException(T("err.choco_fetch", ("err", Updates.ExplainError(exc))), exc);
+        }
+    }
+
+    /// <summary>Set the Chocolatey match of a library package by the admin: <paramref name="input"/> is the package's
+    /// page on the Chocolatey website or its ID ("" removes the match); <paramref name="arch"/> x64 / x86 / "" and
+    /// <paramref name="lang"/> filter the installer links. The match is checked right away (it must exist).</summary>
+    public PackageEntry PackageChocoSet(string pkgId, string? input, string? arch, string? lang)
+    {
+        var lib = Library();
+        var a = Chocolatey.ValidArch(arch) ?? throw new ArgumentException(T("err.choco_arch"));
+        var l = Chocolatey.ValidLang(lang) ?? throw new ArgumentException(T("err.choco_lang"));
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            var cleared = Pkg(() => lib.UpdateChoco(pkgId, (_, _) => null));
+            Store.Log("packages", T("log.choco_clear", ("id", cleared.Id)));
+            return cleared;
+        }
+        var cid = Chocolatey.IdFromInput(input) ?? throw new ArgumentException(T("err.choco_url"));
+        var pkg = Pkg(() => lib.Get(pkgId)) ?? throw new ArgumentException($"{pkgId} is not in the library.");
+        if (pkg.Kind is not null) throw new ArgumentException($"{pkg.Id} is not a program package: it has no Chocolatey match.");
+        var info = new ChocoInfo { Id = cid, Manual = true, Arch = a, Lang = l, Matched = PackageLibrary.Now() };
+        try { Chocolatey.Check(info, pkg.Version, ChocoClient()); }
+        catch (ChocoNotFoundException) { throw new ArgumentException(T("err.choco_none", ("id", cid))); }
+        catch (Exception exc) when (IsFetchFailure(exc))
+        {
+            throw new ArgumentException(T("err.choco_fetch", ("err", Updates.ExplainError(exc))), exc);
+        }
+        var entry = Pkg(() => lib.UpdateChoco(pkgId, (e, _) =>
+        {
+            info.Newer = Chocolatey.CompareVersions(info.LatestApp, e.Version) is { } c ? c > 0 : null;
+            return info;
+        }));
+        Store.Log("packages", T("log.choco_set", ("id", entry.Id), ("choco", info.Id)));
+        return entry;
+    }
+
+    /// <summary>The "choco" job: the library's programs without a match are searched by name on Chocolatey and matched
+    /// when the hit is certain (<see cref="Chocolatey.PickMatch"/>); every match is then checked for a newer stable
+    /// version. Returns {checked, matched, newer, unmatched, errors}.</summary>
+    public Dictionary<string, int> ChocoCheck(Progress? progress = null, string? onlyId = null)
+    {
+        var lib = Library();
+        var todo = Pkg(lib.Load).Packages
+            .Where(e => e.Kind is null && (string.IsNullOrEmpty(onlyId) || string.Equals(e.Id, onlyId, StringComparison.OrdinalIgnoreCase))).ToList();
+        var fetch = ChocoClient();
+        int matched = 0, newer = 0, unmatched = 0, errors = 0, netFailures = 0;
+        string? firstError = null;
+        for (var i = 0; i < todo.Count; i++)
+        {
+            var e = todo[i];
+            progress?.Report(i, todo.Count, e.Name);
+            try
+            {
+                var info = e.Choco?.Copy();
+                if (info is null)
+                {
+                    var hit = Chocolatey.PickMatch(e.Name, Chocolatey.Search(Chocolatey.SearchTerm(e.Name), fetch));
+                    if (hit is null)
+                    {
+                        unmatched++;
+                        netFailures = 0;
+                        continue;
+                    }
+                    info = new ChocoInfo { Id = hit.Id, Matched = PackageLibrary.Now() };
+                }
+                try { Chocolatey.Check(info, e.Version, fetch); }
+                catch (ChocoNotFoundException)
+                {
+                    info.Error = T("err.choco_none", ("id", info.Id));
+                    info.Checked = PackageLibrary.Now();
+                    errors++;
+                }
+                netFailures = 0;
+                var stored = Pkg(() => lib.UpdateChoco(e.Id, (cur, old) =>
+                {
+                    // the admin set a match meanwhile: theirs stays
+                    if (old is { Manual: true } && (!info.Manual || old.Id != info.Id)) return old;
+                    info.Newer = info.LatestApp is null ? null : Chocolatey.CompareVersions(info.LatestApp, cur.Version) is { } c ? c > 0 : null;
+                    return info;
+                }));
+                if (e.Choco is null && stored.Choco is { Manual: false }) matched++;
+                if (stored.Choco is { Newer: true, Error: null }) newer++;
+            }
+            catch (ArgumentException) { }                                      // removed from the library meanwhile
+            catch (Exception exc) when (IsFetchFailure(exc))
+            {
+                errors++;
+                firstError ??= Updates.ExplainError(exc);
+                Log.Logger.LogWarning("Chocolatey check of {Id} failed: {Error}", e.Id, Updates.ExplainError(exc));
+                if (e.Choco is not null)
+                {
+                    var msg = Updates.ExplainError(exc);
+                    try { lib.UpdateChoco(e.Id, (_, old) => { if (old is not null) old.Error = LooseValue.Cut(msg, 300); return old; }); }
+                    catch (PackageError) { }
+                }
+                if (++netFailures >= 2 && IsNetworkFailure(exc)) break;          // the connection itself is the problem
+            }
+        }
+        progress?.Report(todo.Count, todo.Count, "OK");
+        Store.Log("packages", T("log.choco_check", ("n", todo.Count), ("newer", newer), ("unmatched", unmatched), ("errors", errors)));
+        if (firstError is not null && errors >= todo.Count) throw new ArgumentException(T("err.choco_fetch", ("err", firstError)));
+        return new Dictionary<string, int>
+        {
+            ["checked"] = todo.Count, ["matched"] = matched, ["newer"] = newer, ["unmatched"] = unmatched, ["errors"] = errors,
+        };
+    }
+
     public PackageEntry PackageRemoveFile(string pkgId, string path)
     {
         var entry = Pkg(() => Library().RemoveFile(pkgId, path));

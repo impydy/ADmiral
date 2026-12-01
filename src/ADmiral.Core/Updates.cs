@@ -680,6 +680,19 @@ public static partial class Updates
         };
     }
 
+    /// <summary>A fetcher <c>url -&gt; body bytes</c> (GET, at most <paramref name="maxBytes"/>) through the configured proxy.</summary>
+    public static Func<string, byte[]> MakeBytesFetcher(ProxySettings p, long maxBytes, int timeoutSeconds = 120,
+                                                        HttpClient? client = null, bool direct = false)
+    {
+        var http = client ?? Client(p, direct);
+        var timeout = TimeSpan.FromSeconds(Math.Max(1, timeoutSeconds) + ConnectTimeout.TotalSeconds);
+        return url =>
+        {
+            Prepare(p, direct, url);
+            return GetBytesAsync(http, url, maxBytes, timeout).GetAwaiter().GetResult();
+        };
+    }
+
     /// <summary>Download the newest <paramref name="months"/> security releases and merge them.</summary>
     public static UpdateReferenceData FetchReference(ProxySettings p, int months = 3, Func<string, JsonNode?>? get = null,
                                                      Action<int, int, string>? progress = null)

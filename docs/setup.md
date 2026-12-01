@@ -86,6 +86,18 @@ copy shows in the status bar, and you can keep working meanwhile. When you deplo
 copies it to each machine, runs it with the switches you picked (presets for the usual silent switches are there), and
 collects the exit codes and logs.
 
+**Newer versions from Chocolatey.** **Chocolatey check** goes through the programs you added by hand and matches each one
+to a package of the Chocolatey community repository by its name (only when the hit is clear, so "7-Zip" becomes `7zip`;
+a vague name stays unmatched). Then it reads the newest *stable* version of every matched package (pre-releases never
+count) and marks the ones where Chocolatey has something newer than your library. The **Chocolatey...** button on a row
+lets you set the match yourself: paste the package's page (e.g. `https://community.chocolatey.org/packages/firefox`) or
+pick one from the search, and set the bitness (x64 / x86) and language (e.g. `hu`) you deploy. The dialog then shows the
+installer links the package's install script uses for that bitness, with the SHA-256 where the script has one, which
+you can use with **Check vendor hash** once you've added the new installer. A match you set by hand is never replaced by
+the automatic one. Nothing is downloaded into the library and nothing is installed: Chocolatey is only asked, through
+your proxy. Many packages don't put the language in their links. In that case every link for the bitness is shown, and
+you'll want to check the language on the vendor's site.
+
 While a deployment runs, the machines still waiting their turn can be cancelled (one by one, or **Cancel the queued
 ones**). This works for installers, chains and Windows updates alike. A machine that has already started (connecting,
 copying, installing) always runs to the end; cancelling never interrupts one. Cancelled machines are marked as such in

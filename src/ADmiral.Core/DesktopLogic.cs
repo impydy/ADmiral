@@ -72,7 +72,7 @@ public static partial class DesktopLogic
     /// <summary>Hosts of the links the UI may open in the default browser.</summary>
     public static readonly IReadOnlySet<string> OpenUrlHosts = new HashSet<string>(StringComparer.Ordinal)
     {
-        "tidecrestlabs.com", "www.tidecrestlabs.com", "ko-fi.com", "discord.gg", "nvd.nist.gov",
+        "tidecrestlabs.com", "www.tidecrestlabs.com", "ko-fi.com", "discord.gg", "nvd.nist.gov", "community.chocolatey.org",
     };
 
     // ------------------------------------------------------------------ the Windows service

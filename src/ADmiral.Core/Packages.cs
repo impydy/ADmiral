@@ -94,6 +94,8 @@ public sealed class PackageEntry
     [JsonPropertyName("files")] public List<PackageFile> Files { get; set; } = [];
     /// <summary>The chain run on each computer when the package is deployed as a whole (empty: only single installers).</summary>
     [JsonPropertyName("steps")] public List<PackageStep> Steps { get; set; } = [];
+    /// <summary>A library package's Chocolatey match and the last check of it (null: not matched).</summary>
+    [JsonPropertyName("choco"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ChocoInfo? Choco { get; set; }
 }
 
 public sealed class PackageManifest
@@ -133,7 +135,10 @@ public sealed record PackageRow(
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("versions")] IReadOnlyList<PackageVersionRow> Versions,
     [property: JsonPropertyName("files")] IReadOnlyList<PackageFile> Files,
-    [property: JsonPropertyName("steps")] IReadOnlyList<PackageStep> Steps);
+    [property: JsonPropertyName("steps")] IReadOnlyList<PackageStep> Steps)
+{
+    [JsonPropertyName("choco")] public ChocoInfo? Choco { get; init; }
+}
 
 /// <summary>Package library: application installers added by hand into a folder, with versions and a hash register.
 /// <para>Files are stored under <c>&lt;folder&gt;/&lt;id&gt;/&lt;version&gt;/</c> and <c>&lt;folder&gt;/packages.json</c>
@@ -474,6 +479,21 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
         }
     }
 
+    /// <summary>Change the Chocolatey match of a library package (files only: not chains or Windows updates):
+    /// <paramref name="change"/> gets a copy of the current one (null: none) and returns the new one (null: remove it).</summary>
+    public PackageEntry UpdateChoco(string pkgId, Func<PackageEntry, ChocoInfo?, ChocoInfo?> change)
+    {
+        lock (Sync)
+        {
+            var data = Load();
+            var entry = Find(data, pkgId ?? "") ?? throw new PackageError($"{pkgId} is not in the library.");
+            if (entry.Kind is not null) throw new PackageError($"{entry.Id} is not a program package: it has no Chocolatey match.");
+            entry.Choco = change(entry, entry.Choco?.Copy());
+            Save(data);
+            return entry;
+        }
+    }
+
     /// <summary>Remove one stored file (e.g. an old version) from the library and the disk.</summary>
     public PackageEntry RemoveFile(string pkgId, string path)
     {
@@ -631,7 +651,7 @@ public sealed partial class PackageLibrary(string folder, ISecretProtector? prot
                 p.Added, p.Downloaded, p.Verified, p.VerifyOk ?? (files.Count > 0 ? true : null), p.SourceHashChecked,
                 files.Where(f => f.Kind != "manifest").Sum(f => f.Size),
                 versions.OrderByDescending(v => v.Added, StringComparer.Ordinal).Select(v => new PackageVersionRow(v.Version, v.Files, v.Size, v.Added)).ToList(),
-                files, p.Steps ?? []));
+                files, p.Steps ?? []) { Choco = p.Choco });
         }
         return rows;
     }

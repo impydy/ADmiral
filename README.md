@@ -22,6 +22,7 @@ The UI speaks Hungarian and English.
   results come in. Failed ones can be retried with one click.
 - **Packages** - installation chains (install, copy, restart, wait, message the users, scripts ...) built from the
   package library's files, and Windows updates (`.msu`) per Windows build, checked against the Update Catalog.
+  The programs you added by hand can be matched to Chocolatey packages, to see when a newer stable version is out.
 - **Printers** - poll network printers over SNMP for toner levels and page counts, with a simple forecast.
 - **Users** - AD users and where they've logged on.
 - **Offline computers** - machines that can't be reached directly can drop their inventory into a shared folder
