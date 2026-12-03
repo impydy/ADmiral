@@ -31,7 +31,24 @@ public sealed record SoftwareListRow(
     [property: JsonPropertyName("publisher")] string Publisher,
     [property: JsonPropertyName("devices")] int Devices,
     [property: JsonPropertyName("version_count")] int VersionCount,
-    [property: JsonPropertyName("versions")] IReadOnlyList<SoftwareVersionCount> Versions);
+    [property: JsonPropertyName("versions")] IReadOnlyList<SoftwareVersionCount> Versions)
+{
+    /// <summary>The newest stable Chocolatey version, when the program is a library package with a Chocolatey match.</summary>
+    [JsonPropertyName("choco"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public SoftwareChoco? Choco { get; init; }
+}
+
+/// <summary>A program's Chocolatey state on the software list: the library package it was matched through, the newest
+/// stable version and how many computers have an older one installed (<paramref name="Older"/>; unknown versions are
+/// not counted).</summary>
+public sealed record SoftwareChoco(
+    [property: JsonPropertyName("package_id")] string PackageId,
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("latest")] string Latest,
+    [property: JsonPropertyName("checked")] string? Checked,
+    [property: JsonPropertyName("older")] int Older)
+{
+    [JsonPropertyName("url")] public string Url => Chocolatey.PageUrl(Id);
+}
 
 public static partial class Software
 {

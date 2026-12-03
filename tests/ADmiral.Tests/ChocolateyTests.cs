@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using ADmiral.Core;
+using Row = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace ADmiral.Tests;
 
@@ -315,6 +316,82 @@ public sealed class ChocolateyServiceTests
         app.ChocoFetchOverride = new ChocoFetch(_ => throw new HttpRequestException("no route", null, HttpStatusCode.BadGateway), _ => []);
         Assert.ThrowsAny<ArgumentException>(() => app.ChocoCheck());
         Assert.ThrowsAny<ArgumentException>(() => app.ChocoSearch("7zip"));
+    }
+
+    [Fact]
+    public void TheSoftwareListShowsTheNewerChocolateyVersion()
+    {
+        using var f = Setup(out var app);
+        app.FullScan();
+        Assert.All(app.SoftwareList(), r => Assert.Null(r.Choco));          // nothing checked yet
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.09.0" });
+        app.ChocoCheck();
+        var zip = app.SoftwareList().Single(r => r.Name.StartsWith("7-Zip", StringComparison.Ordinal));
+        Assert.Equal(("Manual.7-Zip", "7zip", "24.09.0"), (zip.Choco!.PackageId, zip.Choco.Id, zip.Choco.Latest));
+        Assert.Equal(zip.Devices, zip.Choco.Older);                          // every demo computer has 24.08 or older
+        Assert.Equal("https://community.chocolatey.org/packages/7zip", zip.Choco.Url);
+        Assert.NotNull(app.SoftwareDetail(zip.Key)["choco"]);
+        Assert.Null(app.SoftwareList().Single(r => r.Name == "Microsoft Edge").Choco);
+        var json = System.Text.Json.JsonSerializer.Serialize(zip);
+        Assert.Contains("\"choco\":{\"package_id\":\"Manual.7-Zip\"", json, StringComparison.Ordinal);
+
+        // the same version as the computers': none of them is older
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.08" });
+        app.ChocoCheck();
+        zip = app.SoftwareList().Single(r => r.Key == zip.Key);
+        Assert.Equal(zip.Devices - app.SoftwareDetail(zip.Key)["all_versions"] switch
+        {
+            List<Row> vs => vs.Where(v => (string)v["version"]! == "24.08").Sum(v => ((List<Row>)v["devices"]!).Count),
+            _ => 0,
+        }, zip.Choco!.Older);
+
+        // two library programs of the same name matched to different Chocolatey packages: not clear, not shown
+        using (var up = app.UploadPackage("Manual.7-Zip-Other", "setup.exe", "1.0", "7-Zip"))
+        {
+            up.Write("MZ"u8);
+            up.Commit();
+        }
+        app.ChocoFetchOverride = Fake(new() { ["7zip-other"] = "99.0" });
+        app.PackageChocoSet("Manual.7-Zip-Other", "7zip-other", "", "");
+        Assert.Null(app.SoftwareList().Single(r => r.Key == zip.Key).Choco);
+    }
+
+    [Fact]
+    public void TheAutomaticCheckRunsAtTheSetInterval()
+    {
+        using var f = Setup(out var app);
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.08.0" });
+        app.Settings.Packages.ChocoCheckHours = 0;
+        Assert.Null(app.ChocoCheckIfDue());                                  // off
+        app.Settings.Packages.ChocoCheckHours = 6;
+        var job = app.ChocoCheckIfDue();                                     // never run: due now
+        Assert.NotNull(job);
+        Assert.Equal("done", f.WaitJob(job!.Id).Status);
+        Assert.Equal("7zip", app.Library().Get("Manual.7-Zip")!.Choco!.Id);
+        Assert.Null(app.ChocoCheckIfDue());                                  // just ran
+        Assert.Null(app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddHours(5)));
+        var again = app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddHours(7));
+        Assert.NotNull(again);
+        f.WaitJob(again!.Id);
+
+        // no internet: tried again after an hour, not after the full interval
+        app.ChocoFetchOverride = new ChocoFetch(_ => throw new HttpRequestException("no route", null, HttpStatusCode.BadGateway), _ => []);
+        Assert.ThrowsAny<ArgumentException>(() => app.ChocoCheck());
+        Assert.Null(app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddMinutes(30)));
+        Assert.NotNull(app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddMinutes(61)));
+    }
+
+    [Fact]
+    public void TheIntervalIsASettingOfThePackageLibrary()
+    {
+        Assert.Equal(24, new Settings().Packages.ChocoCheckHours);
+        Assert.Contains("choco_check_hours", Config.Editable["packages"]);
+        var bad = new Settings();
+        Config.ValidateSettings(bad, requireLdap: false);
+        bad.Packages.ChocoCheckHours = 721;
+        Assert.ThrowsAny<Exception>(() => Config.ValidateSettings(bad, requireLdap: false));
+        bad.Packages.ChocoCheckHours = -1;
+        Assert.ThrowsAny<Exception>(() => Config.ValidateSettings(bad, requireLdap: false));
     }
 
     [Fact]

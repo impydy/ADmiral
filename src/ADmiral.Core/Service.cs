@@ -52,7 +52,8 @@ public enum BackgroundLoops
     AppUpdate = 2,
     Logins = 4,
     Printers = 8,
-    All = Ping | AppUpdate | Logins | Printers,
+    Choco = 16,
+    All = Ping | AppUpdate | Logins | Printers | Choco,
 }
 
 public sealed partial class AdmiralService : ISyncHost, IDisposable
@@ -240,6 +241,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         if (loops.HasFlag(BackgroundLoops.AppUpdate)) Spawn("admiral-appupdate", ct => AppUpdateLoop(ct));
         if (loops.HasFlag(BackgroundLoops.Logins)) Spawn("admiral-logins", ct => LoginsLoop(ct));
         if (loops.HasFlag(BackgroundLoops.Printers)) Spawn("admiral-printers", ct => PrinterDailyLoop(ct));
+        if (loops.HasFlag(BackgroundLoops.Choco)) Spawn("admiral-choco", ct => ChocoLoop(ct));
     }
 
     /// <summary>Stop the background loops and the sync schedule and close the database.</summary>
@@ -429,19 +431,54 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     // ------------------------------------------------------------------ software inventory
     private Dictionary<string, SoftwareEntry> SoftwareIndex() => Software.Aggregate(Store.AppRows());
 
-    private static Row ListRow(SoftwareEntry e)
+    private static Row ListRow(SoftwareEntry e, SoftwareChoco? choco)
     {
         var r = Software.ListRow(e);
         return new Row
         {
             ["key"] = r.Key, ["name"] = r.Name, ["publisher"] = r.Publisher, ["devices"] = r.Devices,
-            ["version_count"] = r.VersionCount, ["versions"] = r.Versions,
+            ["version_count"] = r.VersionCount, ["versions"] = r.Versions, ["choco"] = choco,
         };
     }
 
-    /// <summary>Every installed program, grouped (version numbers removed from the name), with its versions.</summary>
-    public List<SoftwareListRow> SoftwareList() =>
-        [.. SoftwareIndex().Values.Select(Software.ListRow).OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal)];
+    /// <summary>Every installed program, grouped (version numbers removed from the name), with its versions and - when
+    /// it is a library package with a Chocolatey match - the newest stable Chocolatey version.</summary>
+    public List<SoftwareListRow> SoftwareList()
+    {
+        var choco = ChocoByName();
+        return [.. SoftwareIndex().Values.Select(e => Software.ListRow(e) with { Choco = SoftwareChocoFor(e, choco) })
+                                         .OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal)];
+    }
+
+    /// <summary>The library's programs with a checked Chocolatey match, by the names an installed program may show
+    /// (<see cref="Chocolatey.InstalledNameKeys"/>). A name that leads to two different Chocolatey packages is left
+    /// out (it is not clear which one the installed program is). No library: none.</summary>
+    private Dictionary<string, (PackageEntry Pkg, ChocoInfo Info)> ChocoByName()
+    {
+        var outMap = new Dictionary<string, (PackageEntry, ChocoInfo)>(StringComparer.Ordinal);
+        var clash = new HashSet<string>(StringComparer.Ordinal);
+        List<PackageEntry> pkgs;
+        try { pkgs = Library().Load().Packages; }
+        catch (Exception exc) when (exc is ArgumentException or PackageError or IOException or UnauthorizedAccessException) { return outMap; }
+        foreach (var p in pkgs)
+        {
+            if (p.Kind is not null || p.Choco is not { LatestApp: { Length: > 0 } } info) continue;
+            foreach (var k in Chocolatey.InstalledNameKeys(p.Name, info))
+            {
+                if (outMap.TryGetValue(k, out var had) && !string.Equals(had.Item2.Id, info.Id, StringComparison.OrdinalIgnoreCase)) clash.Add(k);
+                else outMap.TryAdd(k, (p, info));
+            }
+        }
+        foreach (var k in clash) outMap.Remove(k);
+        return outMap;
+    }
+
+    private static SoftwareChoco? SoftwareChocoFor(SoftwareEntry e, Dictionary<string, (PackageEntry Pkg, ChocoInfo Info)> byName)
+    {
+        if (!byName.TryGetValue(Chocolatey.NormalizeName(e.Name), out var m)) return null;
+        var older = e.Versions.Where(v => Chocolatey.CompareVersions(m.Info.LatestApp, v.Key) > 0).Sum(v => v.Value.Count);
+        return new SoftwareChoco(m.Pkg.Id, m.Info.Id, m.Info.LatestApp!, m.Info.Checked, older);
+    }
 
     private Dictionary<string, string> ComputerNames() =>
         Store.Computers(Settings.StaleDays).ToDictionary(c => (string)c["guid"]!, c => Str(c["name"]));
@@ -459,7 +496,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             .Select(v => new Row { ["version"] = v.Version, ["devices"] = DeviceList(e.Versions[v.Version], names) }).ToList();
         var state = VulnStateNow();
         var cpe = Vulns.CpeFor(e.Name);
-        var row = ListRow(e);
+        var row = ListRow(e, SoftwareChocoFor(e, ChocoByName()));
         row["all_versions"] = versions;
         row["cpe"] = cpe is { } c ? $"{c.Vendor}:{c.Product}" : null;
         row["vulnerabilities"] = (state.PerSoftware.GetValueOrDefault(e.Key) ?? []).Select(v => VulnRow(v, e.Key)).ToList();
@@ -934,8 +971,10 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             }
         }
         progress?.Report(todo.Count, todo.Count, "OK");
+        var failedAll = firstError is not null && errors >= todo.Count;
+        Store.SetUpdateMeta(new Dictionary<string, string> { [ChocoAttemptedKey] = Db.UtcNow(), [ChocoErrorKey] = failedAll ? firstError! : "" });
         Store.Log("packages", T("log.choco_check", ("n", todo.Count), ("newer", newer), ("unmatched", unmatched), ("errors", errors)));
-        if (firstError is not null && errors >= todo.Count) throw new ArgumentException(T("err.choco_fetch", ("err", firstError)));
+        if (failedAll) throw new ArgumentException(T("err.choco_fetch", ("err", firstError!)));
         return new Dictionary<string, int>
         {
             ["checked"] = todo.Count, ["matched"] = matched, ["newer"] = newer, ["unmatched"] = unmatched, ["errors"] = errors,
@@ -1064,8 +1103,15 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             // a repeat runs the same steps as the original: refused when the package's chain was changed since
             var was = Store.DeploymentEvents(depId).Select(e => e["message"] as string ?? "")
                 .FirstOrDefault(m => m.StartsWith(ChainFingerprintPrefix, StringComparison.Ordinal))?[ChainFingerprintPrefix.Length..];
-            var pkg = Pkg(() => Library().Get((string)d["package_id"]!)) ?? throw new ArgumentException($"{d["package_id"]} is not in the library.");
-            if (was is null || was != ChainFingerprint(Chain.ValidateSteps(pkg, pkg.Steps))) throw new ArgumentException(T("err.chain_changed"));
+            // checked with the whole library, like the original run: a step may use another package's file (a Windows
+            // update is always one of those)
+            var data = Pkg(Library().Load);
+            var pkg = data.Packages.FirstOrDefault(p => string.Equals(p.Id, (string)d["package_id"]!, StringComparison.OrdinalIgnoreCase))
+                      ?? throw new ArgumentException($"{d["package_id"]} is not in the library.");
+            List<PackageStep> now;
+            try { now = Chain.ValidateSteps(pkg, pkg.Steps, data.Packages); }
+            catch (ArgumentException exc) { throw new ArgumentException(T("err.chain_changed") + " " + exc.Message, exc); }
+            if (was is null || was != ChainFingerprint(now)) throw new ArgumentException(T("err.chain_changed"));
             return StartChainDeployment((string)d["package_id"]!, bad, retryOf: depId);
         }
         return StartDeployment((string)d["package_id"]!, (string)d["file"]!, d["args"] as string ?? "", bad, retryOf: depId);
@@ -2448,6 +2494,42 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             catch (Exception exc) when (exc is not ObjectDisposedException) { Log.Logger.LogError(exc, "Daily printer reading failed"); }
             if (Wait(TimeSpan.FromSeconds(checkSeconds), stop)) return;
         }
+    }
+
+    /// <summary>Every packages.choco_check_hours (0 = off; read again each round) run the "choco" job: newer stable
+    /// Chocolatey versions of the library's programs. The time of the last run is kept in the database, so a restart
+    /// does not ask Chocolatey again; a run that failed (no internet) is tried again after an hour at the earliest.</summary>
+    public void ChocoLoop(CancellationToken stop, double tickSeconds = 300.0, double firstDelaySeconds = 60.0)
+    {
+        if (Wait(TimeSpan.FromSeconds(firstDelaySeconds), stop)) return;
+        while (true)
+        {
+            try { ChocoCheckIfDue(); }
+            catch (Exception exc) when (exc is not ObjectDisposedException) { Log.Logger.LogWarning(exc, "Automatic Chocolatey check could not start"); }
+            if (Wait(TimeSpan.FromSeconds(tickSeconds), stop)) return;
+        }
+    }
+
+    internal const string ChocoAttemptedKey = "choco_attempted";
+    internal const string ChocoErrorKey = "choco_error";
+
+    /// <summary>Start the "choco" job when it is due (see <see cref="ChocoLoop"/>). Returns the job, or null.</summary>
+    public JobInfo? ChocoCheckIfDue(DateTimeOffset? now = null)
+    {
+        var hours = Settings.Packages.ChocoCheckHours;
+        if (hours <= 0) return null;
+        var meta = Store.UpdateReference().Meta;
+        if (Db.ParseIso(meta.GetValueOrDefault(ChocoAttemptedKey)) is { } last)
+        {
+            var wait = TimeSpan.FromHours(meta.GetValueOrDefault(ChocoErrorKey) is { Length: > 0 } ? Math.Min(1, hours) : hours);
+            if ((now ?? DateTimeOffset.UtcNow) - last < wait) return null;
+        }
+        PackageManifest data;
+        try { data = Library().Load(); }
+        catch (Exception exc) when (exc is ArgumentException or PackageError or IOException or UnauthorizedAccessException) { return null; }   // no library (yet)
+        if (!data.Packages.Any(p => p.Kind is null)) return null;
+        if (Jobs.List().Any(j => j.Status == "running" && j.Kind == "choco")) return null;
+        return Jobs.Start("choco", "choco", p => ChocoCheck(p));
     }
 
     // ------------------------------------------------------------------ ADmiral's own updates

@@ -252,6 +252,11 @@ public static partial class Chocolatey
         return null;
     }
 
+    /// <summary>The names an installed program may show for a library package with a Chocolatey match (normalized, see
+    /// <see cref="NormalizeName"/>): the library package's name and the Chocolatey title. Too short ones are left out.</summary>
+    public static IEnumerable<string> InstalledNameKeys(string? libraryName, ChocoInfo choco) =>
+        new[] { NormalizeName(libraryName), NormalizeName(choco.Title) }.Where(k => k.Length >= 3).Distinct();
+
     [GeneratedRegex(@"^\[([0-9A-Za-z][0-9A-Za-z.+-]{0,63})\]$")]
     private static partial Regex ExactRange();
 

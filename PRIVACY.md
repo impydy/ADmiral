@@ -44,8 +44,9 @@ To show vulnerabilities and Windows update status, ADmiral downloads public data
 These requests only fetch public information and carry nothing about your network. Like any website, those services
 see connection data such as your IP address, and handle it under their own privacy policies.
 
-**Chocolatey check** in the package library is different: it only runs when you click it (or match a package by hand),
-and it asks the Chocolatey community repository (community.chocolatey.org) about the programs in your library. For a
+**Chocolatey check** in the package library is different: it runs every 24 hours by default (Settings > Package
+library, 0 turns it off; it only runs when your library has programs added by hand), when you click it, or when you
+match a package by hand, and it asks the Chocolatey community repository (community.chocolatey.org) about the programs in your library. For a
 program that isn't matched yet, its name from the library is sent as the search term. Nothing else goes along: no
 computer names, files or hashes.
 

@@ -98,6 +98,11 @@ the automatic one. Nothing is downloaded into the library and nothing is install
 your proxy. Many packages don't put the language in their links. In that case every link for the bitness is shown, and
 you'll want to check the language on the vendor's site.
 
+The check also runs by itself, every 24 hours by default: set the interval under Settings > Package library
+(**Check Chocolatey versions**, in hours; 0 means only when you click the button). The newer version shows in the
+library and in the **Chocolatey** column of the Software list too, with how many machines still run an older version.
+That column only covers programs that are in your library and matched to a Chocolatey package.
+
 While a deployment runs, the machines still waiting their turn can be cancelled (one by one, or **Cancel the queued
 ones**). This works for installers, chains and Windows updates alike. A machine that has already started (connecting,
 copying, installing) always runs to the end; cancelling never interrupts one. Cancelled machines are marked as such in

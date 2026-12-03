@@ -2069,6 +2069,8 @@ function renderSettings(el) {
       <div class="section" data-sk="packages"><h3>${t("s.packages")}</h3><div class="in">
           ${inp("pk-folder", t("s.pk_folder"), cfg.packages.folder, 'class="mono" placeholder="D:\\ADmiral\\packages"')}
           <div class="faint">${esc(t("s.pk_hint"))}</div>
+          ${inp("pk-choco-hours", t("s.pk_choco_hours"), cfg.packages.choco_check_hours ?? 24, 'type="number" min="0" max="720"')}
+          <div class="faint">${esc(t("s.pk_choco_hint"))}</div>
         </div></div>
       <div class="section" data-sk="deploy"><h3>${t("s.deploy")}</h3><div class="in">
           ${inp("dep-timeout", t("s.dep_timeout"), cfg.deploy.timeout_minutes, 'type="number" min="1" max="1440"')}
@@ -2202,7 +2204,8 @@ function renderSettings(el) {
         vulns: { enabled: c("vuln-enabled"), refresh_days: Number(v("vuln-days")) },
         filecollect: { inbox: v("off-inbox").trim(), offline_allow_users: c("off-users") },
         logins: { enabled: c("lg-track"), path: v("lg-path").trim(), interval_minutes: Number(v("lg-interval")), retention_days: Number(v("lg-retention")) || 60 },
-        packages: { folder: v("pk-folder").trim() },
+        // an emptied field keeps the current number (Number("") would be 0: the automatic check turned off)
+        packages: { folder: v("pk-folder").trim(), choco_check_hours: v("pk-choco-hours").trim() === "" ? (cfg.packages.choco_check_hours ?? 24) : Number(v("pk-choco-hours")) },
         deploy: { timeout_minutes: Number(v("dep-timeout")) },
         // an emptied field keeps the current number (Number("") would be 0: the whole history deleted)
         messages: { history_keep: v("msg-keep").trim() === "" ? (cfg.messages?.history_keep ?? 50) : Number(v("msg-keep")) },

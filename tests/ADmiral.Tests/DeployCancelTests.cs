@@ -279,6 +279,51 @@ public sealed class DeployCancelTests : IDisposable
         _f.WaitJob(((JobInfo)r["job"]!).Id);
         Assert.NotEqual("cancelled", Targets(App.Store, dep).Single(x => (string)x["guid"]! == (string)first["guid"]!)["outcome"]);
         AssertCancelledUntouched(dep, cancelled);
+        // the repeat installs the same Windows update on the cancelled computers
+        App.DemoDelayScale = 0;
+        var again = App.RetryDeployment(dep);
+        Assert.Equal("done", _f.WaitJob(((JobInfo)again["job"]!).Id).Status);
+        var rep = App.Store.Deployment((long)again["id"]!)!;
+        Assert.Equal("msu", rep["kind"]);
+        Assert.Equal(file, rep["file"]);
+        Assert.Equal(cancelled.Order(), Targets(App.Store, (long)again["id"]!).Select(x => (string)x["name"]!).Order());
+        Assert.DoesNotContain(Targets(App.Store, (long)again["id"]!), x => (string?)x["outcome"] is "cancelled" or null);
+    }
+
+    [Fact]
+    public void AChainThatInstallsAWindowsUpdateOfTheLibraryCanBeRepeated()
+    {
+        App.FullScan();
+        var exe = Installer();
+        var build = App.Computers().Select(c => (string?)(c["inventory"] as JsonObject)?["os_version"]).First(b => b is { Length: > 0 })!;
+        using (var up = App.UploadWinUpdate(build, "KB5999999", $"{WinUpdate.BuildNumber(build)}.4600", "windows11.0-kb5999999-x64.msu"))
+        {
+            up.Write(Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("update", 300))));
+            up.Commit();
+        }
+        var msu = App.Library().Get(WinUpdate.PackageId(build, "KB5999999"))!.Files[0].Path;
+        // the update's file belongs to its own package: the chain of another package uses it from the library
+        App.PackageSetSteps("Acme.Tool",
+        [
+            new PackageStep { Type = "install", File = msu },
+            new PackageStep { Type = "install", File = exe, Args = "/S" },
+        ]);
+        Slow();
+        var r = App.StartChainDeployment("Acme.Tool", Names(3));
+        var dep = (long)r["id"]!;
+        WaitStarted(dep);
+        var cancelled = (List<string>)App.CancelDeploymentTargets(dep)["names"]!;
+        Assert.NotEmpty(cancelled);
+        _f.WaitJob(((JobInfo)r["job"]!).Id);
+        App.DemoDelayScale = 0;
+        var again = App.RetryDeployment(dep);
+        Assert.Equal("done", _f.WaitJob(((JobInfo)again["job"]!).Id).Status);
+        Assert.Equal("chain", App.Store.Deployment((long)again["id"]!)!["kind"]);
+        Assert.Equal(cancelled.Order(), Targets(App.Store, (long)again["id"]!).Select(x => (string)x["name"]!).Order());
+        // changing the chain still refuses a repeat
+        App.PackageSetSteps("Acme.Tool", [new PackageStep { Type = "install", File = msu }]);
+        var ex = Assert.ThrowsAny<ArgumentException>(() => App.RetryDeployment(dep));
+        Assert.Equal(I18n.T("err.chain_changed"), ex.Message);
     }
 
     // ------------------------------------------------------------------ the API

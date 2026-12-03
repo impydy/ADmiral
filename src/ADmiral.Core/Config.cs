@@ -177,6 +177,8 @@ public sealed class PackagesSettings
 {
     /// <summary>empty = "packages" next to the database</summary>
     [JsonPropertyName("folder")] public string Folder { get; set; } = "";
+    /// <summary>look for newer Chocolatey versions of the library's programs every N hours; 0 = only by hand</summary>
+    [JsonPropertyName("choco_check_hours")] public int ChocoCheckHours { get; set; } = 24;
 }
 
 /// <summary>Software deployment (Deployments page).</summary>
@@ -282,7 +284,7 @@ public static class Config
         ["logins"] = ["enabled", "path", "interval_minutes", "retention_days"],
         ["filecollect"] = ["inbox", "offline_allow_users"],
         ["vulns"] = ["enabled", "refresh_days"],
-        ["packages"] = ["folder"],
+        ["packages"] = ["folder", "choco_check_hours"],
         ["deploy"] = ["timeout_minutes"],
         ["messages"] = ["history_keep"],
         ["sync"] = ["enabled", "port", "peer", "network", "interval_minutes", "categories"],
@@ -517,6 +519,7 @@ public static class Config
         Check(settings.Updates.GraceDays is >= 0 and <= 90, "updates.grace_days must be between 0 and 90");
         Check(settings.Updates.Months is >= 1 and <= 12, "updates.months must be between 1 and 12");
         Check(settings.Vulns.RefreshDays is >= 1 and <= 90, "vulns.refresh_days must be between 1 and 90");
+        Check(settings.Packages.ChocoCheckHours is >= 0 and <= 720, "packages.choco_check_hours must be between 0 and 720");
         Check(settings.Deploy.TimeoutMinutes is >= 1 and <= 1440, "deploy.timeout_minutes must be between 1 and 1440");
         Check(settings.Messages.HistoryKeep is >= 0 and <= MaxMessageHistory, $"messages.history_keep must be between 0 and {MaxMessageHistory}");
         Check(settings.Logins.IntervalMinutes is >= 1 and <= 1440, "logins.interval_minutes must be between 1 and 1440");
@@ -655,6 +658,9 @@ public static class Config
         # added on the Package library page; the chains of the Packages page use them. The folder gets a packages.json
         # with the size and SHA-256 of every file, checked before a deployment. Empty = a "packages" folder next to the database.
         folder = ""
+        # Look for newer Chocolatey versions of the programs in the library every this many hours (through the proxy
+        # above). 0 = only with the "Chocolatey check" button.
+        choco_check_hours = 24
 
         [deploy]
         # Deployments page: an installer still running on a computer after this many minutes counts as failed.
