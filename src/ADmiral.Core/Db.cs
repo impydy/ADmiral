@@ -245,6 +245,16 @@ public static class Db
             failed INTEGER NOT NULL DEFAULT 0, unreachable INTEGER NOT NULL DEFAULT 0
         );
         """,
+        // 17: the Chocolatey match of every installed program (Software list) found by its name, outside the package
+        // library: the package (null: no certain match), its newest stable program version and when it was looked up
+        """
+        CREATE TABLE IF NOT EXISTS choco_app (
+            name_key TEXT PRIMARY KEY,       -- Chocolatey.NormalizeName of the program's name
+            choco_id TEXT,
+            latest   TEXT,
+            checked  TEXT NOT NULL
+        );
+        """,
     ];
 
     /// <summary>The computer fields that come from Active Directory (replaced by every AD sync).</summary>
@@ -813,7 +823,7 @@ public sealed class Store : IDisposable
         var day = Db.FormatUtc(now)[..10];
         var already = Query("SELECT data FROM computer_items WHERE guid = ? AND kind = 'logons'", guid)
             .Select(r => ParseObject(r["data"]))
-            .Any(e => string.Equals(e["user"]?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase)
+            .Any(e => CollectorModel.IsLogon(e) && string.Equals(e["user"]?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase)
                       && string.Equals(e["domain"]?.GetValue<string>(), domain, StringComparison.OrdinalIgnoreCase)
                       && (e["time"]?.GetValue<string>() ?? "").StartsWith(day, StringComparison.Ordinal));
         return already ? null : new JsonObject { ["time"] = Db.FormatUtc(now), ["user"] = user, ["domain"] = domain, ["type"] = 2, ["ip"] = "" };
@@ -996,6 +1006,24 @@ public sealed class Store : IDisposable
             Execute("INSERT INTO update_ref (key, ubr, month, released, kb, product) VALUES (?, ?, ?, ?, ?, ?)",
                     k, v.Ubr, v.Month, v.Released, v.Kb, v.Product);
         SetUpdateMeta(meta);
+    });
+
+    /// <summary>The Chocolatey matches of the installed programs by name (<see cref="Db.Migrations"/> 17): name key -&gt;
+    /// (package ID or null, newest program version, when looked up).</summary>
+    public Dictionary<string, ChocoAppMatch> ChocoApps() =>
+        Query("SELECT name_key, choco_id, latest, checked FROM choco_app").ToDictionary(
+            r => (string)r["name_key"]!, r => new ChocoAppMatch(r["choco_id"] as string, r["latest"] as string, (string)r["checked"]!), StringComparer.Ordinal);
+
+    public void SetChocoApp(string nameKey, ChocoAppMatch m) =>
+        Execute("INSERT INTO choco_app (name_key, choco_id, latest, checked) VALUES (?, ?, ?, ?) ON CONFLICT(name_key) DO UPDATE SET "
+                + "choco_id = excluded.choco_id, latest = excluded.latest, checked = excluded.checked", nameKey, m.Id, m.Latest, m.Checked);
+
+    /// <summary>Forget the matches of programs no longer installed anywhere.</summary>
+    public int PruneChocoApps(IReadOnlySet<string> keep) => InTx(() =>
+    {
+        var drop = Query("SELECT name_key FROM choco_app").Select(r => (string)r["name_key"]!).Where(k => !keep.Contains(k)).ToList();
+        foreach (var k in drop) Execute("DELETE FROM choco_app WHERE name_key = ?", k);
+        return drop.Count;
     });
 
     public void SetUpdateMeta(IReadOnlyDictionary<string, string> meta) => InTx(() =>

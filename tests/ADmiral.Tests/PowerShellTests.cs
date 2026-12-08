@@ -293,6 +293,41 @@ function net { @('Alias name     Administrators', 'Comment        Administrators
         Assert.Empty((JsonArray)raw["hotfixes"]!);
     }
 
+    /// <summary>Windows-shaped Security and LocalSessionManager events (Properties in the events' data order).</summary>
+    private const string WinEventMocks = """"
+function AdmEv($id, $t, [object[]]$p) { [pscustomobject]@{ Id = $id; TimeCreated = [datetime]$t; Properties = @($p | ForEach-Object { [pscustomobject]@{ Value = $_ } }) } }
+function L4624($t, $sid, $u, $d, $type, $ip) { AdmEv 4624 $t @('S-1-0-0', '-', '-', '0x0', $sid, $u, $d, '0x1a2b', $type, 'User32', 'Negotiate', 'PC01', '-', '-', '-', '-', '0x1', 'C:\Windows\System32\svchost.exe', $ip) }
+function Get-WinEvent { param($LogName, $FilterXPath, $MaxEvents)
+  if ($LogName -eq 'Security' -and $FilterXPath -like '*4624*') {
+    L4624 '2026-01-02T08:00:00' 'S-1-5-21-1-2-3-1104' 'kovacs.anna' 'CONTOSO' 2 '127.0.0.1'
+    L4624 '2026-01-02T09:00:00' 'S-1-5-21-1-2-3-1105' 'nagy.bela' 'CONTOSO' 10 '10.0.0.7'
+    L4624 '2026-01-02T09:30:00' 'S-1-5-18' 'RENDSZER' 'NT-HATOSAG' 2 '-'
+  } elseif ($LogName -eq 'Security' -and $FilterXPath -like '*4647*') {
+    AdmEv 4800 '2026-01-02T12:00:00' @('S-1-5-21-1-2-3-1104', 'kovacs.anna', 'CONTOSO', '0x1a2b', 1)
+    AdmEv 4647 '2026-01-02T17:00:00' @('S-1-5-21-1-2-3-1104', 'kovacs.anna', 'CONTOSO', '0x1a2b')
+  } elseif ($LogName -eq 'Security' -and $FilterXPath -like '*4634*') {
+    AdmEv 4634 '2026-01-02T17:00:00.5' @('S-1-5-21-1-2-3-1104', 'kovacs.anna', 'CONTOSO', '0x1a2c', 2)
+    AdmEv 4634 '2026-01-02T17:30:00' @('S-1-5-18', 'PC01$', 'CONTOSO', '0x3e7', 2)
+  } elseif ($LogName -like '*LocalSessionManager*') {
+    AdmEv 24 '2026-01-02T09:40:00' @('CONTOSO\nagy.bela', 2, '10.0.0.7')
+    AdmEv 25 '2026-01-02T10:00:00' @('CONTOSO\nagy.bela', 2, 'LOCAL')
+    AdmEv 23 '2026-01-02T17:00:01' @('CONTOSO\kovacs.anna', 1)
+    AdmEv 23 '2026-01-02T17:00:02' @('Window Manager\DWM-2', 2)
+  } else { throw "unexpected query $LogName $FilterXPath" }
+}
+"""";
+
+    [PwshFact]
+    public void LogonsSectionReadsLogonsAndSessionEvents()
+    {
+        var raw = RunSection("logons", WinEventMocks + "\nfunction Get-CimInstance { }");     // no user accounts
+        Assert.Empty((JsonArray)raw["ps_errors"]!);
+        var r = Collector.Normalize(raw);
+        var got = ((JsonArray)r["logons"]!).Select(e => $"{e!["user"]} {e["event"] ?? e["type"]} {e["ip"]}").ToList();
+        Assert.Equal(["kovacs.anna logoff ", "kovacs.anna lock ", "nagy.bela reconnect ", "nagy.bela disconnect 10.0.0.7",
+                      "nagy.bela 10 10.0.0.7", "kovacs.anna 2 "], got);       // SYSTEM by its SID, whatever its name; one logoff
+    }
+
     [PwshTheory]
     [MemberData(nameof(Sections))]
     public void ScriptsSurviveMissingWindowsFeatures(string section)

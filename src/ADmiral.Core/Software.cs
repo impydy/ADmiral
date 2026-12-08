@@ -37,11 +37,11 @@ public sealed record SoftwareListRow(
     [JsonPropertyName("choco"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public SoftwareChoco? Choco { get; init; }
 }
 
-/// <summary>A program's Chocolatey state on the software list: the library package it was matched through, the newest
-/// stable version and how many computers have an older one installed (<paramref name="Older"/>; unknown versions are
-/// not counted).</summary>
+/// <summary>A program's Chocolatey state on the software list: the library package it was matched through (null:
+/// matched by the installed program's own name), the newest stable version and how many computers have an older one
+/// installed (<paramref name="Older"/>; unknown versions are not counted).</summary>
 public sealed record SoftwareChoco(
-    [property: JsonPropertyName("package_id")] string PackageId,
+    [property: JsonPropertyName("package_id")] string? PackageId,
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("latest")] string Latest,
     [property: JsonPropertyName("checked")] string? Checked,
@@ -49,6 +49,10 @@ public sealed record SoftwareChoco(
 {
     [JsonPropertyName("url")] public string Url => Chocolatey.PageUrl(Id);
 }
+
+/// <summary>The Chocolatey match of an installed program found by its name (<see cref="Store.ChocoApps"/>):
+/// <paramref name="Id"/> null when there is no certain match.</summary>
+public sealed record ChocoAppMatch(string? Id, string? Latest, string Checked);
 
 public static partial class Software
 {

@@ -288,6 +288,21 @@ public static class Demo
                         ["ip"] = rng.Choice(["", "", $"10.10.{rng.Int(1, 254)}.{rng.Int(1, 254)}"]),
                     });
             }
+            // the end of the sessions (no random draws: the rest of the demo data stays the same): a lock, a Remote
+            // Desktop disconnect, then the logoff a few hours later
+            var sessions = logons.OfType<JsonObject>().Where(l => (int)l["type"]! is 2 or 10 or 11).ToList();
+            for (var k = 0; k < sessions.Count; k++)
+            {
+                var l = sessions[k];
+                var start = DateTimeOffset.Parse((string)l["time"]!, System.Globalization.CultureInfo.InvariantCulture);
+                var end = start.AddMinutes(45 + 50 * (k % 7));
+                if (end > now) continue;                           // still logged on
+                JsonObject Ev(DateTimeOffset at, string ev, string ip = "") =>
+                    new() { ["time"] = Db.FormatUtc(at), ["user"] = (string)l["user"]!, ["domain"] = "CONTOSO", ["event"] = ev, ["ip"] = ip };
+                if ((int)l["type"]! == 10) logons.Add(Ev(start.AddMinutes(20), "disconnect", (string)l["ip"]!));
+                else if (k % 2 == 0) logons.Add(Ev(start.AddMinutes(30), "lock"));
+                logons.Add(Ev(end, "logoff"));
+            }
             logons.Add(new JsonObject { ["time"] = Db.FormatUtc(now), ["user"] = "DWM-1", ["domain"] = "Window Manager", ["type"] = 2, ["ip"] = "" });
             // a local account's logon: the store drops it (local accounts are not tracked)
             logons.Add(new JsonObject { ["time"] = Db.FormatUtc(now.AddDays(-3)), ["user"] = "Administrator", ["domain"] = name, ["type"] = 2, ["ip"] = "" });
@@ -335,7 +350,7 @@ public static class Demo
         var rid = 4100;
         foreach (var u in logons.Select(l => (string?)l!["user"]).Where(u => u is not null && u != "DWM-1" && u != "Administrator").Distinct())
             accounts.Add(new JsonObject { ["name"] = u, ["domain"] = "CONTOSO", ["full_name"] = "", ["type"] = "domain", ["enabled"] = null,
-                ["last_use"] = logons.Where(l => (string?)l!["user"] == u).Select(l => (string)l!["time"]!).Max(StringComparer.Ordinal),
+                ["last_use"] = logons.Where(l => (string?)l!["user"] == u && l["event"] is null).Select(l => (string)l!["time"]!).Max(StringComparer.Ordinal),
                 ["profile"] = $@"C:\Users\{u}", ["sid"] = $"S-1-5-21-3623811015-3361044348-30300820-{rid++}" });
 
         var admins = new JsonArray

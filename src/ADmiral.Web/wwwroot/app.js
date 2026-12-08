@@ -97,6 +97,33 @@ function fmtUptime(sec) {
   if (h) return tText("u.hours_mins", { h, m });
   return tText("u.mins", { m });
 }
+/* Logon history rows: a logon (no "event") or a session event (logoff, lock, disconnect, reconnect). */
+const logonEvent = (e) => tText("ev." + (e.event || "logon"));
+const logonTypeText = (e) => (e.type == null ? "" : tText("lt." + e.type));
+/* Session length of each local / Remote Desktop / cached logon: up to the same user's next logoff on the same computer,
+   unless a new session of that user starts first (a second logon within 10 s is the same one: Windows writes one per
+   token). Returns Map(row -> seconds). */
+function sessionLengths(events) {
+  const fresh = (e) => !e.event && [2, 10, 11].includes(e.type);
+  const groups = new Map();
+  for (const e of events) {
+    const k = `${e.guid || ""}|${(e.domain || "").toLowerCase()}\\${(e.user || "").toLowerCase()}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(e);
+  }
+  const out = new Map();
+  for (const list of groups.values()) {
+    const rows = list.map((e) => [Date.parse(e.time), e]).filter(([ts]) => !isNaN(ts)).sort((a, b) => a[0] - b[0]);
+    rows.forEach(([t0, e], i) => {
+      if (!fresh(e)) return;
+      for (const [t1, f] of rows.slice(i + 1)) {
+        if (f.event === "logoff") { out.set(e, Math.round((t1 - t0) / 1000)); return; }
+        if (fresh(f) && t1 - t0 > 10000) return;
+      }
+    });
+  }
+  return out;
+}
 function ago(iso) {
   if (!iso) return t("v.never");
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -1328,7 +1355,12 @@ function renderCwContent() {
     ["t.serial", (m) => m.serial], ["t.size_in", (m) => (m.size_in ? `${m.size_in}" (${m.width_cm} × ${m.height_cm} cm)` : "")],
     ["t.connection", (m) => monConn(m.connection)], ["t.made", (m) => (m.year ? `${m.year}${m.week ? ` / ${m.week}. ${t("t.week")}` : ""}` : "")],
     ["t.product_code", (m) => m.product_code]], items.monitors || [], false);
-  else if (cat === "logons") html = table([["t.time", (l) => fmtDate(l.time)], ["t.account", (l) => (l.domain ? `${l.domain}\\${l.user}` : l.user)], ["t.logon_type", (l) => t("lt." + l.type)], ["t.source_ip", (l) => l.ip]], items.logons || [], true);
+  else if (cat === "logons") {
+    const len = sessionLengths(items.logons || []);
+    html = table([["t.time", (l) => fmtDate(l.time)], ["t.account", (l) => (l.domain ? `${l.domain}\\${l.user}` : l.user)], ["t.event", logonEvent], ["t.logon_type", logonTypeText],
+      ["t.session", (l) => (len.has(l) ? fmtUptime(len.get(l)) : "")], ["t.source_ip", (l) => l.ip]], items.logons || [], true)
+      + `<div class="faint" style="padding:6px 0">${esc(tText("cw.logons_hint"))}</div>`;
+  }
   else if (cat === "ports") html = table([["t.port", (p) => p], ["t.service_name", (p) => PORTS[p] || ""]], c.open_ports, false);
   else if (cat === "collections") html = c.fleets.length ? `<div style="padding:10px 0;display:flex;flex-direction:column;gap:6px">${c.fleets.map((f) => `<a href="#" data-goto="f:${f.id}">${icon("coll_dyn", 16)} ${esc(f.name)}</a>`).join("")}</div>` : `<div class="empty">${esc(t("tree.none"))}</div>`;
   else if (cat === "tags") {

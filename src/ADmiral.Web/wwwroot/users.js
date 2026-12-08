@@ -226,8 +226,9 @@ function renderUwContent() {
     html = table([["t.computer", (c) => `<a href="#" data-comp="${esc(c.guid)}">${esc(c.name)}</a>`, "html"], ["t.logons", (c) => c.count, "num"],
       ["t.first", (c) => fmtDate(c.first)], ["t.last", (c) => fmtDate(c.last)], ["t.logon_type", (c) => c.types.map(logonType).join(", ")]], u.computer_list);
   } else if (uw.cat === "logons") {
+    const len = sessionLengths(u.events);
     html = table([["t.time", (e) => fmtDate(e.time)], ["t.computer", (e) => `<a href="#" data-comp="${esc(e.guid)}">${esc(e.computer)}</a>`, "html"],
-      ["t.logon_type", (e) => logonType(e.type)], ["t.source_ip", (e) => e.ip]], u.events);
+      ["t.event", logonEvent], ["t.logon_type", logonTypeText], ["t.session", (e) => (len.has(e) ? fmtUptime(len.get(e)) : "")], ["t.source_ip", (e) => e.ip]], u.events);
   } else if (uw.cat === "ad_groups") {
     html = table([["t.group", (g) => g.split(",")[0].replace(/^CN=/i, "")], ["t.dn", (g) => g]], ad.member_of || []);
   }

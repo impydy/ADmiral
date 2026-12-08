@@ -103,6 +103,7 @@ public static partial class I18n
         ["err.choco_lang"] = ("Ez nem nyelvkód (pl. hu, en-US).", "Not a language code (e.g. hu, en-US)."),
         ["log.choco_set"] = ("Chocolatey párosítás: {id} = {choco}", "Chocolatey match: {id} = {choco}"),
         ["log.choco_clear"] = ("Chocolatey párosítás törölve: {id}", "Chocolatey match removed: {id}"),
+        ["log.choco_apps"] = ("Chocolatey ellenőrzés, telepített programok: {n} lekérdezve, {matched} új párosítás, {newer} újabb verzióval, {errors} hiba", "Chocolatey check of the installed programs: {n} looked up, {matched} new match(es), {newer} with a newer version, {errors} error(s)"),
         ["log.choco_check"] = ("Chocolatey ellenőrzés: {n} program, {newer} újabb verzió, {unmatched} párosítatlan, {errors} hiba", "Chocolatey check: {n} program(s), {newer} newer version(s), {unmatched} unmatched, {errors} error(s)"),
         ["err.catalog_fetch"] = ("A Windows Update Catalog nem érhető el: {err}", "The Windows Update Catalog cannot be reached: {err}"),
         ["err.wu_not_update"] = ("Ez nem Windows frissítés csomag.", "This is not a Windows update package."),

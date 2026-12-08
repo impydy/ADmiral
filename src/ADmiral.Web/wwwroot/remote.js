@@ -49,8 +49,8 @@ function drawRaUser() {
     ${comps.length ? `<div class="grid-wrap" style="max-height:34%"><table class="grid"><thead><tr><th class="rn"></th><th></th>${["t.computer", "t.last", "t.first", "t.logons", "t.logon_type"].map((k) => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>
       ${comps.map((c) => `<tr><td class="rn"></td><td class="nowrap">${raBtn(c.name)}</td><td>${raOnline(c.guid)}${esc(c.name)}</td><td>${esc(fmtDate(c.last))}</td><td>${esc(fmtDate(c.first))}</td><td class="num">${c.count}</td><td>${esc(c.types.map(logonType).join(", "))}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">${esc(t("ra.no_history"))}</div>`}
     <h4 class="ra-h">${esc(t("ra.logons"))} <span class="faint">(${events.length})</span></h4>
-    ${events.length ? `<div class="grid-wrap" style="flex:1"><table class="grid"><thead><tr><th class="rn"></th><th></th>${["t.time", "t.computer", "t.logon_type", "t.source_ip"].map((k) => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>
-      ${events.map((e) => `<tr><td class="rn"></td><td class="nowrap">${raBtn(e.computer)}</td><td>${esc(fmtDate(e.time))}</td><td>${raOnline(e.guid)}${esc(e.computer)}</td><td>${esc(logonType(e.type))}</td><td>${esc(e.ip || "")}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+    ${events.length ? `<div class="grid-wrap" style="flex:1"><table class="grid"><thead><tr><th class="rn"></th><th></th>${["t.time", "t.computer", "t.event", "t.logon_type", "t.source_ip"].map((k) => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>
+      ${events.map((e) => `<tr><td class="rn"></td><td class="nowrap">${raBtn(e.computer)}</td><td>${esc(fmtDate(e.time))}</td><td>${raOnline(e.guid)}${esc(e.computer)}</td><td>${esc(logonEvent(e))}</td><td>${esc(logonTypeText(e))}</td><td>${esc(e.ip || "")}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
 }
 
 function drawRaMode() {

@@ -31,6 +31,7 @@ public partial class CollectorTests
         "get-ciminstance", "get-winevent", "get-itemproperty", "get-service", "get-smbserverconfiguration",
         "get-localgroupmember", "get-localgroup", "get-bitlockervolume", "test-path", "select-object", "where-object", "sort-object", "foreach-object",
         "measure-object", "convertto-json", "new-object",
+        "microsoft-windows",        // not a cmdlet: the start of an event log's name (...-TerminalServices-LocalSessionManager)
     ];
 
     internal static HashSet<string> Cmdlets(string script) => [.. Cmdlet().Matches(script).Select(m => m.Value.ToLowerInvariant())];
@@ -62,7 +63,10 @@ public partial class CollectorTests
             Assert.DoesNotContain("{body}", script);
             Assert.All(script, c => Assert.True(c < 128));
         }
-        Assert.Contains("$r.logons = @(Get-WinEvent", Collector.CombinedScript());
+        Assert.Contains("$r.logons = @($li + $lo + $ls)", Collector.CombinedScript());
+        Assert.Contains("EventID=4647 or EventID=4800", Collector.CombinedScript());                     // logoff, lock
+        Assert.Contains("TerminalServices-LocalSessionManager/Operational", Collector.CombinedScript()); // RDP sessions
+        Assert.Contains("'S-1-5-18', 'S-1-5-19', 'S-1-5-20'", Collector.CombinedScript());              // language-independent
         Assert.Contains("$r.user_accounts = ", Collector.CombinedScript());
         Assert.Contains("$r.local_groups = $lg", Collector.CombinedScript());
         Assert.Contains("$r.monitors = @(Get-CimInstance -Namespace root\\wmi WmiMonitorID", Collector.CombinedScript());

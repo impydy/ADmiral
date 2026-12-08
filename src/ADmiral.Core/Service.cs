@@ -441,12 +441,14 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         };
     }
 
-    /// <summary>Every installed program, grouped (version numbers removed from the name), with its versions and - when
-    /// it is a library package with a Chocolatey match - the newest stable Chocolatey version.</summary>
+    /// <summary>Every installed program, grouped (version numbers removed from the name), with its versions and the
+    /// newest stable Chocolatey version: through the matched library package, or else the program's own match by name
+    /// (the "choco" job looks up every installed program).</summary>
     public List<SoftwareListRow> SoftwareList()
     {
         var choco = ChocoByName();
-        return [.. SoftwareIndex().Values.Select(e => Software.ListRow(e) with { Choco = SoftwareChocoFor(e, choco) })
+        var apps = Store.ChocoApps();
+        return [.. SoftwareIndex().Values.Select(e => Software.ListRow(e) with { Choco = SoftwareChocoFor(e, choco, apps) })
                                          .OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal)];
     }
 
@@ -473,11 +475,16 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         return outMap;
     }
 
-    private static SoftwareChoco? SoftwareChocoFor(SoftwareEntry e, Dictionary<string, (PackageEntry Pkg, ChocoInfo Info)> byName)
+    private static SoftwareChoco? SoftwareChocoFor(SoftwareEntry e, Dictionary<string, (PackageEntry Pkg, ChocoInfo Info)> byName,
+                                                   Dictionary<string, ChocoAppMatch> apps)
     {
-        if (!byName.TryGetValue(Chocolatey.NormalizeName(e.Name), out var m)) return null;
-        var older = e.Versions.Where(v => Chocolatey.CompareVersions(m.Info.LatestApp, v.Key) > 0).Sum(v => v.Value.Count);
-        return new SoftwareChoco(m.Pkg.Id, m.Info.Id, m.Info.LatestApp!, m.Info.Checked, older);
+        var key = Chocolatey.NormalizeName(e.Name);
+        int Older(string latest) => e.Versions.Where(v => Chocolatey.CompareVersions(latest, v.Key) > 0).Sum(v => v.Value.Count);
+        if (byName.TryGetValue(key, out var m))
+            return new SoftwareChoco(m.Pkg.Id, m.Info.Id, m.Info.LatestApp!, m.Info.Checked, Older(m.Info.LatestApp!));
+        if (apps.TryGetValue(key, out var a) && a is { Id: { } id, Latest: { Length: > 0 } latest })
+            return new SoftwareChoco(null, id, latest, a.Checked, Older(latest));
+        return null;
     }
 
     private Dictionary<string, string> ComputerNames() =>
@@ -496,7 +503,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             .Select(v => new Row { ["version"] = v.Version, ["devices"] = DeviceList(e.Versions[v.Version], names) }).ToList();
         var state = VulnStateNow();
         var cpe = Vulns.CpeFor(e.Name);
-        var row = ListRow(e, SoftwareChocoFor(e, ChocoByName()));
+        var row = ListRow(e, SoftwareChocoFor(e, ChocoByName(), Store.ChocoApps()));
         row["all_versions"] = versions;
         row["cpe"] = cpe is { } c ? $"{c.Vendor}:{c.Product}" : null;
         row["vulnerabilities"] = (state.PerSoftware.GetValueOrDefault(e.Key) ?? []).Select(v => VulnRow(v, e.Key)).ToList();
@@ -910,14 +917,27 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
 
     /// <summary>The "choco" job: the library's programs without a match are searched by name on Chocolatey and matched
     /// when the hit is certain (<see cref="Chocolatey.PickMatch"/>); every match is then checked for a newer stable
-    /// version. Returns {checked, matched, newer, unmatched, errors}.</summary>
+    /// version. Then (not when only one package is checked) every other installed program of the Software list is
+    /// looked up the same way (<see cref="ChocoCheckApps"/>). Returns {checked, matched, newer, unmatched, errors,
+    /// apps_checked, apps_matched, apps_newer}.</summary>
     public Dictionary<string, int> ChocoCheck(Progress? progress = null, string? onlyId = null)
     {
-        var lib = Library();
-        var todo = Pkg(lib.Load).Packages
-            .Where(e => e.Kind is null && (string.IsNullOrEmpty(onlyId) || string.Equals(e.Id, onlyId, StringComparison.OrdinalIgnoreCase))).ToList();
+        var whole = string.IsNullOrEmpty(onlyId);
+        PackageLibrary? lib = null;
+        List<PackageEntry> todo;
+        try
+        {
+            lib = Library();
+            todo = Pkg(lib.Load).Packages
+                .Where(e => e.Kind is null && (whole || string.Equals(e.Id, onlyId, StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+        catch (Exception exc) when (whole && exc is ArgumentException or PackageError or IOException or UnauthorizedAccessException)
+        {
+            todo = [];                                  // no package library: the installed programs are still looked up
+        }
         var fetch = ChocoClient();
         int matched = 0, newer = 0, unmatched = 0, errors = 0, netFailures = 0;
+        var netDown = false;
         string? firstError = null;
         for (var i = 0; i < todo.Count; i++)
         {
@@ -945,7 +965,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
                     errors++;
                 }
                 netFailures = 0;
-                var stored = Pkg(() => lib.UpdateChoco(e.Id, (cur, old) =>
+                var stored = Pkg(() => lib!.UpdateChoco(e.Id, (cur, old) =>
                 {
                     // the admin set a match meanwhile: theirs stays
                     if (old is { Manual: true } && (!info.Manual || old.Id != info.Id)) return old;
@@ -964,21 +984,87 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
                 if (e.Choco is not null)
                 {
                     var msg = Updates.ExplainError(exc);
-                    try { lib.UpdateChoco(e.Id, (_, old) => { if (old is not null) old.Error = LooseValue.Cut(msg, 300); return old; }); }
+                    try { lib!.UpdateChoco(e.Id, (_, old) => { if (old is not null) old.Error = LooseValue.Cut(msg, 300); return old; }); }
                     catch (PackageError) { }
                 }
-                if (++netFailures >= 2 && IsNetworkFailure(exc)) break;          // the connection itself is the problem
+                if (++netFailures >= 2 && IsNetworkFailure(exc))                // the connection itself is the problem
+                {
+                    netDown = true;
+                    break;
+                }
             }
         }
-        progress?.Report(todo.Count, todo.Count, "OK");
-        var failedAll = firstError is not null && errors >= todo.Count;
+        var apps = whole && !netDown ? ChocoCheckApps(fetch, progress) : default;
+        firstError ??= apps.FirstError;
+        progress?.Report(1, 1, "OK");
+        var attempts = todo.Count + apps.Tried;
+        var failedAll = firstError is not null && errors + apps.Errors >= attempts;
         Store.SetUpdateMeta(new Dictionary<string, string> { [ChocoAttemptedKey] = Db.UtcNow(), [ChocoErrorKey] = failedAll ? firstError! : "" });
         Store.Log("packages", T("log.choco_check", ("n", todo.Count), ("newer", newer), ("unmatched", unmatched), ("errors", errors)));
+        if (whole)
+            Store.Log("packages", T("log.choco_apps", ("n", apps.Checked), ("matched", apps.Matched), ("newer", apps.Newer), ("errors", apps.Errors)));
         if (failedAll) throw new ArgumentException(T("err.choco_fetch", ("err", firstError!)));
         return new Dictionary<string, int>
         {
-            ["checked"] = todo.Count, ["matched"] = matched, ["newer"] = newer, ["unmatched"] = unmatched, ["errors"] = errors,
+            ["checked"] = todo.Count, ["matched"] = matched, ["newer"] = newer, ["unmatched"] = unmatched, ["errors"] = errors + apps.Errors,
+            ["apps_checked"] = apps.Checked, ["apps_matched"] = apps.Matched, ["apps_newer"] = apps.Newer,
         };
+    }
+
+    /// <summary>A program without a certain Chocolatey match is searched again after this long (not at every run).</summary>
+    public static readonly TimeSpan ChocoNoMatchRecheck = TimeSpan.FromDays(30);
+
+    /// <summary>The pause between two Chocolatey requests of the installed programs' lookup (the community repository
+    /// limits the request rate); tests set it to zero.</summary>
+    internal TimeSpan ChocoAppPause { get; set; } = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>The second part of the "choco" job: every installed program of the Software list that has no match
+    /// through the package library is looked up by its own name. A known match only asks for the newest version (one
+    /// request); a new program is searched and matched only when the hit is certain (<see cref="Chocolatey.PickMatch"/>);
+    /// a program without a match is searched again after <see cref="ChocoNoMatchRecheck"/>. Names shorter than 3
+    /// letters are skipped; the results of programs no longer installed are dropped.</summary>
+    private (int Checked, int Matched, int Newer, int Errors, int Tried, string? FirstError) ChocoCheckApps(ChocoFetch fetch, Progress? progress)
+    {
+        var covered = ChocoByName();
+        var groups = SoftwareIndex().Values.GroupBy(e => Chocolatey.NormalizeName(e.Name))
+            .Where(g => g.Key.Length >= 3 && !covered.ContainsKey(g.Key)).OrderBy(g => g.Key, StringComparer.Ordinal).ToList();
+        Store.PruneChocoApps(groups.Select(g => g.Key).ToHashSet(StringComparer.Ordinal));
+        var cache = Store.ChocoApps();
+        int done = 0, matched = 0, newer = 0, errors = 0, tried = 0, netFailures = 0;
+        string? firstError = null;
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var g = groups[i];
+            var name = g.OrderByDescending(e => e.Devices.Count).First().Name;
+            progress?.Report(i, groups.Count, name);
+            var old = cache.GetValueOrDefault(g.Key);
+            if (old is { Id: null } && Db.ParseIso(old.Checked) is { } at && DateTimeOffset.UtcNow - at < ChocoNoMatchRecheck) continue;
+            if (tried++ > 0 && ChocoAppPause > TimeSpan.Zero) Thread.Sleep(ChocoAppPause);
+            try
+            {
+                ChocoAppMatch? m = null;
+                if (old?.Id is { } id && Chocolatey.Latest(id, fetch) is { } latest)
+                    m = new ChocoAppMatch(latest.Id, Chocolatey.AppVersion(latest.Version), Db.UtcNow());
+                if (m is null)                                // new, not matched yet, or the package is gone
+                {
+                    var hit = Chocolatey.PickMatch(name, Chocolatey.Search(Chocolatey.SearchTerm(name), fetch));
+                    m = new ChocoAppMatch(hit?.Id, hit is null ? null : Chocolatey.AppVersion(hit.Version), Db.UtcNow());
+                    if (hit is not null) matched++;
+                }
+                Store.SetChocoApp(g.Key, m);
+                done++;
+                netFailures = 0;
+                if (m.Latest is { } l && g.SelectMany(e => e.Versions.Keys).Any(v => Chocolatey.CompareVersions(l, v) > 0)) newer++;
+            }
+            catch (Exception exc) when (IsFetchFailure(exc))
+            {
+                errors++;
+                firstError ??= Updates.ExplainError(exc);
+                Log.Logger.LogWarning("Chocolatey lookup of the installed program {Name} failed: {Error}", name, Updates.ExplainError(exc));
+                if (++netFailures >= 2 && IsNetworkFailure(exc)) break;
+            }
+        }
+        return (done, matched, newer, errors, tried, firstError);
     }
 
     public PackageEntry PackageRemoveFile(string pkgId, string path)
@@ -2524,10 +2610,11 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             var wait = TimeSpan.FromHours(meta.GetValueOrDefault(ChocoErrorKey) is { Length: > 0 } ? Math.Min(1, hours) : hours);
             if ((now ?? DateTimeOffset.UtcNow) - last < wait) return null;
         }
-        PackageManifest data;
-        try { data = Library().Load(); }
-        catch (Exception exc) when (exc is ArgumentException or PackageError or IOException or UnauthorizedAccessException) { return null; }   // no library (yet)
-        if (!data.Packages.Any(p => p.Kind is null)) return null;
+        // something to look up: a program package of the library, or an installed program (Software list)
+        var programs = false;
+        try { programs = Library().Load().Packages.Any(p => p.Kind is null); }
+        catch (Exception exc) when (exc is ArgumentException or PackageError or IOException or UnauthorizedAccessException) { }   // no library (yet)
+        if (!programs && SoftwareIndex().Count == 0) return null;
         if (Jobs.List().Any(j => j.Status == "running" && j.Kind == "choco")) return null;
         return Jobs.Start("choco", "choco", p => ChocoCheck(p));
     }
@@ -2941,13 +3028,24 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var names = ComputerNames();
         var ad = Store.AdUsers();
         var users = new Dictionary<string, UserAgg>(StringComparer.Ordinal);
-        foreach (var (guid, ev) in Store.LogonRows())
+        // the logons first: they make the user and the counts; a session event (logoff, lock, ...) only joins the
+        // events of a user who has a logon
+        foreach (var (guid, ev) in Store.LogonRows().OrderBy(x => CollectorModel.IsLogon(x.Event) ? 0 : 1))
         {
             var host = names.GetValueOrDefault(guid, "");
             var domain = Str(ev["domain"]);
             var user = Str(ev["user"]);
             var time = Str(ev["time"]);
             var key = $"{domain.ToLowerInvariant()}\\{user.ToLowerInvariant()}";
+            if (!CollectorModel.IsLogon(ev))
+            {
+                if (!users.TryGetValue(key, out var owner)) continue;
+                var se = (JsonObject)ev.DeepClone();
+                se["guid"] = guid;
+                se["computer"] = host;
+                owner.Events.Add(se);
+                continue;
+            }
             if (!users.TryGetValue(key, out var u))
             {
                 var rec = ad.GetValueOrDefault(user.ToLowerInvariant());

@@ -545,6 +545,33 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void SessionEventsJoinTheUsersEventsButAreNotCounted()
+    {
+        App.Store.LogonRetentionDays = 3650;
+        var ga = (string)App.Computers()[0]["guid"]!;
+        static JsonObject Ev(string user, string t, string? ev = null)
+        {
+            var o = new JsonObject { ["time"] = t, ["user"] = user, ["domain"] = "CONTOSO", ["ip"] = "" };
+            if (ev is null) o["type"] = 2; else o["event"] = ev;
+            return o;
+        }
+        App.Store.RecordInventory(ga, Collector.Normalize(new JsonObject
+        {
+            ["logons"] = new JsonArray(Ev("kovacs.anna", "2026-01-02T08:00:00+00:00"), Ev("kovacs.anna", "2026-01-02T12:00:00+00:00", "lock"),
+                                       Ev("kovacs.anna", "2026-01-02T16:00:00+00:00", "logoff"),
+                                       Ev("nagy.bela", "2026-01-03T16:00:00+00:00", "logoff")),     // no logon: not a user of its own
+        }));
+        var rows = App.Users();
+        Assert.Equal(["kovacs.anna"], rows.Select(r => (string)r["name"]!));
+        Assert.Equal(1, rows[0]["logons"]);
+        Assert.StartsWith("2026-01-02T08", (string)rows[0]["last_logon"]!);
+        var u = App.User((string)rows[0]["key"]!);
+        Assert.Equal(["logoff", "lock", null], ((List<JsonObject>)u["events"]!).Select(e => (string?)e["event"]));
+        Assert.Equal(1, ((List<Row>)u["computer_list"]!)[0]["count"]);
+        Assert.Equal(4, App.Store.Items(ga)["logons"].Count);                                   // all of them stored
+    }
+
+    [Fact]
     public void LocalAccountsAreNeverUsers()
     {
         App.Store.LogonRetentionDays = 3650;

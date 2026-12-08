@@ -15,7 +15,20 @@ public static partial class CollectorModel
         [2] = "interactive", [7] = "unlock", [10] = "remote", [11] = "cached",
     };
 
-    public const int MaxLogons = 300;
+    /// <summary>The session events kept beside the logons (<c>event</c> field; a row without one is a logon): logoff
+    /// (4647 / 4634 / LocalSessionManager 23), workstation locked (4800), Remote Desktop session disconnected (24) and
+    /// reconnected (25).</summary>
+    public static readonly IReadOnlySet<string> SessionEvents = new HashSet<string>(StringComparer.Ordinal)
+        { "logoff", "lock", "disconnect", "reconnect" };
+
+    /// <summary>Session events of one user of the same kind this close to each other are one event (one logoff is
+    /// written as 4647, 4634 for each of the user's two tokens and LocalSessionManager 23).</summary>
+    public static readonly TimeSpan SameEventWindow = TimeSpan.FromSeconds(10);
+
+    public const int MaxLogons = 1000;
+
+    /// <summary>A logon (not a session event: <see cref="SessionEvents"/>)?</summary>
+    public static bool IsLogon(JsonObject e) => string.IsNullOrEmpty(Str(e["event"])) || Str(e["event"]) == "logon";
 
     private static readonly HashSet<string> SystemUsers =
         ["system", "local service", "network service", "anonymous logon", "guest", "defaultaccount", "wdagutilityaccount"];
@@ -84,8 +97,10 @@ public static partial class CollectorModel
         return i > 0 && IsLocalDomain(a[..i], computerName);
     }
 
-    /// <summary>Keep real users' interactive logons, newest first, without duplicates, at most <see cref="MaxLogons"/>.
-    /// Each result is <c>{time, user, domain, type, ip}</c>. With <paramref name="computerName"/>, the logons of that
+    /// <summary>Keep real users' interactive logons and session events, newest first, without duplicates, at most
+    /// <see cref="MaxLogons"/>. A logon is <c>{time, user, domain, type, ip}</c>; a session event is
+    /// <c>{time, user, domain, event, ip}</c> without a logon type (so older versions, which require one, drop it instead
+    /// of taking it for a logon). With <paramref name="computerName"/>, the logons of that
     /// computer's local accounts (domain = the computer name, or ".") are dropped too.</summary>
     public static List<JsonObject> CleanLogons(IEnumerable<JsonNode?>? rows, string? computerName = null) =>
         CleanLogons(rows, string.IsNullOrWhiteSpace(computerName) ? null : LocalDomains([computerName]));
@@ -94,7 +109,7 @@ public static partial class CollectorModel
     /// (<see cref="LocalDomains"/>); null drops no account as local.</summary>
     public static List<JsonObject> CleanLogons(IEnumerable<JsonNode?>? rows, ISet<string>? localDomains)
     {
-        var seen = new HashSet<(string, string, string, int)>();
+        var seen = new HashSet<(string, string, string, int, string)>();
         var outList = new List<JsonObject>();
         foreach (var node in rows ?? [])
         {
@@ -102,24 +117,46 @@ public static partial class CollectorModel
             var user = Str(r["user"]);
             var domain = Str(r["domain"]);
             if (!RealUser(domain, user) || (localDomains is not null && localDomains.Contains((domain ?? "").Trim()))) continue;
-            if (Int(r["type"]) is not { } typ || !LogonTypes.ContainsKey(typ)) continue;
+            var ev = (Str(r["event"]) ?? "").Trim().ToLowerInvariant();
+            if (ev == "logon") ev = "";
+            var typ = 0;
+            if (ev.Length == 0)
+            {
+                if (Int(r["type"]) is not { } t || !LogonTypes.ContainsKey(t)) continue;
+                typ = t;
+            }
+            else if (!SessionEvents.Contains(ev)) continue;
             var time = Str(r["time"]);
             if (string.IsNullOrEmpty(time)) continue;
             var ip = (Str(r["ip"]) ?? "").Trim();
-            var rec = new JsonObject
-            {
-                ["time"] = time,
-                ["user"] = user!.Trim(),
-                ["domain"] = (domain ?? "").Trim(),
-                ["type"] = typ,
-                ["ip"] = ip is "-" or "::1" or "127.0.0.1" ? "" : ip,
-            };
-            var key = (time, user.Trim().ToLowerInvariant(), (domain ?? "").Trim().ToLowerInvariant(), typ);
+            var rec = new JsonObject { ["time"] = time, ["user"] = user!.Trim(), ["domain"] = (domain ?? "").Trim() };
+            if (ev.Length == 0) rec["type"] = typ;
+            else rec["event"] = ev;
+            rec["ip"] = ip is "-" or "::1" or "127.0.0.1" ? "" : ip;
+            var key = (time, user.Trim().ToLowerInvariant(), (domain ?? "").Trim().ToLowerInvariant(), typ, ev);
             if (seen.Add(key)) outList.Add(rec);
         }
         // newest first (ISO timestamps sort as text); OrderByDescending is stable like Python's sort
-        return [.. outList.OrderByDescending(x => (string)x["time"]!, StringComparer.Ordinal).Take(MaxLogons)];
+        var sorted = outList.OrderByDescending(x => (string)x["time"]!, StringComparer.Ordinal);
+        // one session event written several times (see SameEventWindow): the newest copy stays
+        var lastKept = new Dictionary<(string, string, string), DateTimeOffset>();
+        var result = new List<JsonObject>();
+        foreach (var e in sorted)
+        {
+            if (result.Count == MaxLogons) break;
+            if (Str(e["event"]) is { } ev && ParseTime(Str(e["time"])) is { } t)
+            {
+                var k = (Str(e["user"])!.ToLowerInvariant(), Str(e["domain"])!.ToLowerInvariant(), ev);
+                if (lastKept.TryGetValue(k, out var kept) && kept - t <= SameEventWindow) continue;
+                lastKept[k] = t;
+            }
+            result.Add(e);
+        }
+        return result;
     }
+
+    private static DateTimeOffset? ParseTime(string? s) =>
+        DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t : null;
 
     private static string? Str(JsonNode? n) => n switch
     {

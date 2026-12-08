@@ -172,15 +172,41 @@ try {
     [ordered]@{ name = $_.Name; description = $_.Description; sid = [string]$_.SID; members = ''; member_count = $null } })
 }
 $r.local_groups = $lg
-$xp = '*[System[(EventID=4624)]] and *[EventData[Data[@Name="LogonType"]="2" or Data[@Name="LogonType"]="7" or Data[@Name="LogonType"]="10" or Data[@Name="LogonType"]="11"]]'
-$r.logons = @(Get-WinEvent -LogName Security -FilterXPath $xp -MaxEvents 3000 | Where-Object {
-    $u = [string]$_.Properties[5].Value; $d = [string]$_.Properties[6].Value
-    $u -and $u -notmatch '\$$' -and $u -notmatch '^(DWM|UMFD)-\d+$' -and
-    $d -notin @('NT AUTHORITY', 'NT SERVICE', 'Window Manager', 'Font Driver Host', 'MicrosoftAccount', $env:COMPUTERNAME, '.') -and
-    $u -notin @('SYSTEM', 'LOCAL SERVICE', 'NETWORK SERVICE', 'ANONYMOUS LOGON') } |
+# a person's account: not a computer ($), virtual (DWM-1, UMFD-0), service or local account; the well-known SIDs
+# (SYSTEM, LOCAL SERVICE, NETWORK SERVICE, ANONYMOUS LOGON) whatever their localized names are
+function AdmLogonUser($u, $d, $sid) {
+  $u -and $u -notmatch '\$$' -and $u -notmatch '^(DWM|UMFD)-\d+$' -and [string]$sid -notin @('S-1-5-18', 'S-1-5-19', 'S-1-5-20', 'S-1-5-7') -and
+  $d -notin @('NT AUTHORITY', 'NT SERVICE', 'Window Manager', 'Font Driver Host', 'MicrosoftAccount', $env:COMPUTERNAME, '.') -and
+  $u -notin @('SYSTEM', 'LOCAL SERVICE', 'NETWORK SERVICE', 'ANONYMOUS LOGON') }
+$lt = 'Data[@Name="LogonType"]="2" or Data[@Name="LogonType"]="10" or Data[@Name="LogonType"]="11"'
+$xp = '*[System[(EventID=4624)]] and *[EventData[' + $lt + ' or Data[@Name="LogonType"]="7"]]'
+$li = @(Get-WinEvent -LogName Security -FilterXPath $xp -MaxEvents 3000 | Where-Object {
+    AdmLogonUser ([string]$_.Properties[5].Value) ([string]$_.Properties[6].Value) $_.Properties[4].Value } |
   Select-Object -First 300 | ForEach-Object {
   [ordered]@{ time = D $_.TimeCreated; user = [string]$_.Properties[5].Value; domain = [string]$_.Properties[6].Value;
     type = [int]$_.Properties[8].Value; ip = [string]$_.Properties[18].Value } })
+# the end of the sessions: user-initiated logoff (4647), session closed (4634; ADmiral drops the copies of one logoff),
+# workstation locked (4800: only with the "Audit Other Logon/Logoff Events" policy). None of them is required.
+$xo = '*[System[(EventID=4647 or EventID=4800)]]'
+$xc = '*[System[(EventID=4634)]] and *[EventData[' + $lt + ']]'
+$lo = @(@(Get-WinEvent -LogName Security -FilterXPath $xo -MaxEvents 1000 -ErrorAction Ignore) +
+        @(Get-WinEvent -LogName Security -FilterXPath $xc -MaxEvents 1000 -ErrorAction Ignore) | Where-Object {
+    $_ -and (AdmLogonUser ([string]$_.Properties[1].Value) ([string]$_.Properties[2].Value) $_.Properties[0].Value) } |
+  Sort-Object TimeCreated -Descending | Select-Object -First 300 | ForEach-Object {
+  [ordered]@{ time = D $_.TimeCreated; user = [string]$_.Properties[1].Value; domain = [string]$_.Properties[2].Value;
+    event = $(if ($_.Id -eq 4800) { 'lock' } else { 'logoff' }); ip = '' } })
+# Remote Desktop / fast user switching sessions: logoff (23), disconnect (24), reconnect (25); readable without the
+# Security log's audit policy
+$xt = '*[System[(EventID=23 or EventID=24 or EventID=25)]]'
+$ls = @(Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -FilterXPath $xt -MaxEvents 1000 -ErrorAction Ignore |
+  ForEach-Object {
+    $n = [string]$_.Properties[0].Value; $i = $n.IndexOf('\')
+    $a = $(if ($_.Properties.Count -gt 2) { [string]$_.Properties[2].Value } else { '' })
+    if ($i -gt 0 -and (AdmLogonUser $n.Substring($i + 1) $n.Substring(0, $i) '')) {
+      [ordered]@{ time = D $_.TimeCreated; user = $n.Substring($i + 1); domain = $n.Substring(0, $i);
+        event = $(switch ($_.Id) { 23 { 'logoff' } 24 { 'disconnect' } default { 'reconnect' } });
+        ip = $(if ($a -eq 'LOCAL') { '' } else { $a }) } } } | Select-Object -First 300)
+$r.logons = @($li + $lo + $ls)
 # every user account of the computer: its local accounts, and the (domain) accounts that have a profile on it
 $prof = @{}
 Get-CimInstance Win32_UserProfile -Filter 'Special=False' | ForEach-Object { $prof[[string]$_.SID] = $_ }

@@ -25,15 +25,15 @@ const SW_COLS = [
   { id: "publisher", get: (s) => s.publisher.toLowerCase(), html: (s) => esc(s.publisher) },
   { id: "devices", get: (s) => s.devices, num: true, html: (s) => String(s.devices) },
   { id: "version_count", get: (s) => s.version_count, num: true, html: (s) => String(s.version_count) },
-  // the newest stable Chocolatey version (programs of the package library with a Chocolatey match); sorted by how
-  // many computers have an older one
+  // the newest stable Chocolatey version (through the package library's match, or the program's own match by name);
+  // sorted by how many computers have an older one
   { id: "choco", get: (s) => (s.choco ? 1 + s.choco.older : 0), html: (s) => swChocoCell(s.choco) },
   { id: "spread", get: (s) => (s.versions[0]?.version || ""), html: (s) => esc(spread(s)) },
 ];
 const swChocoText = (c) => (!c ? "" : c.older > 0 ? tText("sw.choco_newer", { v: c.latest, n: c.older }) : tText("sw.choco_current", { v: c.latest }));
 function swChocoCell(c) {
   if (!c) return "";
-  const tip = tText("sw.choco_tip", { id: c.id, pkg: c.package_id, at: c.checked ? fmtDate(c.checked) : "–" });
+  const tip = tText(c.package_id ? "sw.choco_tip" : "sw.choco_tip_name", { id: c.id, pkg: c.package_id, at: c.checked ? fmtDate(c.checked) : "–" });
   return c.older > 0 ? `<span class="chip st-warn" title="${esc(tip)}">${esc(swChocoText(c))}</span>` : `<span class="st-ok" title="${esc(tip)}">${esc(swChocoText(c))}</span>`;
 }
 const spread = (s) => s.versions.map((v) => `${v.version} (${v.devices})`).join(" · ") + (s.version_count > s.versions.length ? " · …" : "");

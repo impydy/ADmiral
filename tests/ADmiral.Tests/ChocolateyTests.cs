@@ -357,6 +357,62 @@ public sealed class ChocolateyServiceTests
     }
 
     [Fact]
+    public void EveryInstalledProgramIsLookedUpByItsName()
+    {
+        using var f = Setup(out var app);
+        app.ChocoAppPause = TimeSpan.Zero;
+        app.FullScan();
+        var log = new List<string>();
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.09.0", ["googlechrome"] = "200.0.1.20260101", ["firefox"] = "1.0" }, log);
+        var res = app.ChocoCheck();
+        Assert.Equal(1, res["apps_matched"]);                                // Chrome; Firefox is not "Mozilla Firefox"
+        Assert.Equal(1, res["apps_newer"]);
+        Assert.True(res["apps_checked"] > 3);
+        var chrome = app.SoftwareList().Single(r => r.Name == "Google Chrome");
+        Assert.Equal((null, "googlechrome", "200.0.1"), (chrome.Choco!.PackageId, chrome.Choco.Id, chrome.Choco.Latest));
+        Assert.Equal(chrome.Devices, chrome.Choco.Older);
+        Assert.Contains("\"package_id\":null", System.Text.Json.JsonSerializer.Serialize(chrome), StringComparison.Ordinal);
+        Assert.Equal("googlechrome", ((SoftwareChoco)app.SoftwareDetail(chrome.Key)["choco"]!).Id);
+        // a library match comes first: 7-Zip is not looked up by its own name
+        Assert.Equal("Manual.7-Zip", app.SoftwareList().Single(r => r.Name.StartsWith("7-Zip", StringComparison.Ordinal)).Choco!.PackageId);
+        Assert.Null(app.SoftwareList().Single(r => r.Name == "Microsoft Edge").Choco);
+        Assert.False(app.Store.ChocoApps().ContainsKey("7zip"));
+
+        // the next run: the known match asks only for its newest version, a program without a match is not searched again
+        log.Clear();
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.09.0", ["googlechrome"] = "201.0", ["microsoftedge"] = "999.0" }, log);
+        res = app.ChocoCheck();
+        Assert.Equal(0, res["apps_matched"]);
+        Assert.Equal("201.0", app.SoftwareList().Single(r => r.Name == "Google Chrome").Choco!.Latest);
+        Assert.DoesNotContain(log, u => Uri.UnescapeDataString(u).Contains("searchTerm='Google Chrome'", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, u => Uri.UnescapeDataString(u).Contains("searchTerm='Microsoft Edge'", StringComparison.Ordinal));
+        Assert.Null(app.SoftwareList().Single(r => r.Name == "Microsoft Edge").Choco);
+
+        // ... until the recheck time has passed
+        app.Store.SetChocoApp("microsoftedge", new ChocoAppMatch(null, null, Db.FormatUtc(DateTimeOffset.UtcNow - AdmiralService.ChocoNoMatchRecheck - TimeSpan.FromHours(1))));
+        app.ChocoCheck();
+        Assert.Equal("microsoftedge", app.SoftwareList().Single(r => r.Name == "Microsoft Edge").Choco!.Id);
+    }
+
+    [Fact]
+    public void InstalledProgramsAreLookedUpWithoutAPackageLibrary()
+    {
+        using var f = Setup(out var app);
+        app.ChocoAppPause = TimeSpan.Zero;
+        app.FullScan();
+        app.Settings.Packages.Folder = "";
+        app.ChocoFetchOverride = Fake(new() { ["googlechrome"] = "200.0" });
+        var res = app.ChocoCheck();
+        Assert.Equal(0, res["checked"]);
+        Assert.Equal(1, res["apps_matched"]);
+        app.Settings.Packages.ChocoCheckHours = 6;
+        app.Store.SetUpdateMeta(new Dictionary<string, string> { ["choco_attempted"] = "" });
+        var job = app.ChocoCheckIfDue();                                     // due without a library too
+        Assert.NotNull(job);
+        Assert.Equal("done", f.WaitJob(job!.Id).Status);
+    }
+
+    [Fact]
     public void TheAutomaticCheckRunsAtTheSetInterval()
     {
         using var f = Setup(out var app);
