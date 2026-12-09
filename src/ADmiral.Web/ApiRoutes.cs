@@ -101,6 +101,7 @@ public static partial class WebApp
                 ["settings_editable"] = a.ConfigPath is not null,
                 ["winrm_configured"] = a.IsDemo || !string.IsNullOrEmpty(s.Winrm.User) || s.Winrm.Transport == "kerberos",
                 ["collect_method"] = s.Collect.Method,
+                ["choco"] = a.ChocoEnabled,
                 ["hidden_computers"] = a.Store.HiddenCount(),
                 ["export_formats"] = Exporters.Formats.ToDictionary(kv => kv.Key, kv => kv.Value.Description),
                 ["rules"] = Rules.Schema(), ["jobs"] = a.Jobs.List().Take(10).ToList(),

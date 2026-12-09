@@ -177,6 +177,9 @@ public sealed class PackagesSettings
 {
     /// <summary>empty = "packages" next to the database</summary>
     [JsonPropertyName("folder")] public string Folder { get; set; } = "";
+    /// <summary>the optional Chocolatey feature (matches, version checks, the Chocolatey column); off by default:
+    /// nothing is sent to community.chocolatey.org and nothing of it shows until it is turned on</summary>
+    [JsonPropertyName("choco_enabled")] public bool ChocoEnabled { get; set; }
     /// <summary>look for newer Chocolatey versions of the library's programs every N hours; 0 = only by hand</summary>
     [JsonPropertyName("choco_check_hours")] public int ChocoCheckHours { get; set; } = 24;
 }
@@ -284,7 +287,7 @@ public static class Config
         ["logins"] = ["enabled", "path", "interval_minutes", "retention_days"],
         ["filecollect"] = ["inbox", "offline_allow_users"],
         ["vulns"] = ["enabled", "refresh_days"],
-        ["packages"] = ["folder", "choco_check_hours"],
+        ["packages"] = ["folder", "choco_enabled", "choco_check_hours"],
         ["deploy"] = ["timeout_minutes"],
         ["messages"] = ["history_keep"],
         ["sync"] = ["enabled", "port", "peer", "network", "interval_minutes", "categories"],
@@ -658,8 +661,11 @@ public static class Config
         # added on the Package library page; the chains of the Packages page use them. The folder gets a packages.json
         # with the size and SHA-256 of every file, checked before a deployment. Empty = a "packages" folder next to the database.
         folder = ""
-        # Look for newer Chocolatey versions of the programs in the library every this many hours (through the proxy
-        # above). 0 = only with the "Chocolatey check" button.
+        # Optional Chocolatey feature: match programs to Chocolatey community packages and show newer stable versions
+        # (package library, Software list). Off by default: nothing is asked from community.chocolatey.org until on.
+        choco_enabled = false
+        # When on: look for newer Chocolatey versions every this many hours (through the proxy above).
+        # 0 = only with the "Chocolatey check" button.
         choco_check_hours = 24
 
         [deploy]

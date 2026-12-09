@@ -91,6 +91,11 @@ public static partial class Chocolatey
     /// <summary>The largest .nupkg read for its install script (one with the installer inside is larger: it is skipped).</summary>
     public const long MaxNupkgBytes = 16L * 1024 * 1024;
     private const long MaxScriptBytes = 1024 * 1024;
+    /// <summary>At most this many install scripts / this much script text are read from one .nupkg, and this many
+    /// links kept per bitness while reading (a hostile package cannot make the check read or compare without end).</summary>
+    private const int MaxScripts = 20;
+    private const long MaxScriptTotalBytes = 4L * 1024 * 1024;
+    private const int MaxLinksPerArch = 50;
 
     private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";
     private static readonly XNamespace M = "http://schemas.microsoft.com/ado/2007/08/dataservices/metadata";
@@ -345,9 +350,9 @@ public static partial class Chocolatey
             {
                 if (v.Contains('$', StringComparison.Ordinal) || !Uri.TryCreate(v, UriKind.Absolute, out var u)
                     || u.Scheme is not ("https" or "http") || u.UserInfo.Length > 0) continue;
-                if (!urls[arch].Contains(u.AbsoluteUri)) urls[arch].Add(u.AbsoluteUri);
+                if (urls[arch].Count <= MaxLinksPerArch && !urls[arch].Contains(u.AbsoluteUri)) urls[arch].Add(u.AbsoluteUri);
             }
-            else if (!sums[arch].Contains(v.ToLowerInvariant())) sums[arch].Add(v.ToLowerInvariant());
+            else if (sums[arch].Count <= MaxLinksPerArch && !sums[arch].Contains(v.ToLowerInvariant())) sums[arch].Add(v.ToLowerInvariant());
         }
         var links = new List<ChocoLink>();
         foreach (var arch in new[] { "x64", "x86" })
@@ -364,18 +369,22 @@ public static partial class Chocolatey
         using var zip = new ZipArchive(new MemoryStream(nupkg, writable: false), ZipArchiveMode.Read);
         var links = new List<ChocoLink>();
         var embedded = false;
+        int scripts = 0;
+        long read = 0;
         foreach (var e in zip.Entries.Take(2000))
         {
             var name = e.FullName.Replace('\\', '/');
             if (!name.StartsWith("tools/", StringComparison.OrdinalIgnoreCase)) continue;
             var ext = Path.GetExtension(name).ToLowerInvariant();
             if (ext is ".exe" or ".msi" or ".msix" or ".zip" or ".7z") embedded = true;
-            if (ext != ".ps1" || e.Length > MaxScriptBytes) continue;
+            if (ext != ".ps1" || e.Length > MaxScriptBytes || scripts >= MaxScripts || read >= MaxScriptTotalBytes) continue;
+            scripts++;
             using var s = e.Open();
             var buf = new byte[MaxScriptBytes + 1];
             var total = 0;
             int n;
             while (total < buf.Length && (n = s.Read(buf, total, buf.Length - total)) > 0) total += n;
+            read += total;
             if (total > MaxScriptBytes) continue;                     // the entry lied about its size
             foreach (var l in ParseScript(Encoding.UTF8.GetString(buf, 0, total)))
                 if (!links.Any(x => x.Arch == l.Arch && x.Url == l.Url)) links.Add(l);

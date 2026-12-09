@@ -86,7 +86,9 @@ copy shows in the status bar, and you can keep working meanwhile. When you deplo
 copies it to each machine, runs it with the switches you picked (presets for the usual silent switches are there), and
 collects the exit codes and logs.
 
-**Newer versions from Chocolatey.** **Chocolatey check** goes through the programs you added by hand and matches each one
+**Newer versions from Chocolatey (optional).** This one is off by default: turn it on under Settings > Package library
+(**Chocolatey feature**). Until then there's no Chocolatey button, no Chocolatey column, and nothing goes to
+community.chocolatey.org. **Chocolatey check** goes through the programs you added by hand and matches each one
 to a package of the Chocolatey community repository by its name (only when the hit is clear, so "7-Zip" becomes `7zip`;
 a vague name stays unmatched). Then it reads the newest *stable* version of every matched package (pre-releases never
 count) and marks the ones where Chocolatey has something newer than your library. The **Chocolatey...** button on a row
@@ -101,7 +103,8 @@ you'll want to check the language on the vendor's site.
 The check also runs by itself, every 24 hours by default: set the interval under Settings > Package library
 (**Check Chocolatey versions**, in hours; 0 means only when you click the button). The newer version shows in the
 library and in the **Chocolatey** column of the Software list too, with how many machines still run an older version.
-That column only covers programs that are in your library and matched to a Chocolatey package.
+Programs that aren't in your library are looked up by their installed name too (only when the hit is clear; a
+program without a match is searched again after 30 days).
 
 While a deployment runs, the machines still waiting their turn can be cancelled (one by one, or **Cancel the queued
 ones**). This works for installers, chains and Windows updates alike. A machine that has already started (connecting,

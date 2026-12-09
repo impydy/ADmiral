@@ -187,6 +187,18 @@ public sealed class ChocolateyTests
     }
 
     [Fact]
+    public void AHostilePackageIsReadOnlyUpToALimit()
+    {
+        // 40 scripts with one link each: only the first 20 scripts are read
+        var many = Enumerable.Range(0, 40).Select(i => ($"tools/s{i:D2}.ps1", $"$url = 'https://example.com/{i}.exe'")).ToArray();
+        var (links, _) = Chocolatey.ReadNupkg(Nupkg(many));
+        Assert.Equal(20, links.Count);
+        // one script with thousands of different links: the reading stops collecting after a few dozen
+        var big = string.Join("\n", Enumerable.Range(0, 5000).Select(i => $"$url64 = 'https://example.com/{i}.exe'"));
+        Assert.True(Chocolatey.ParseScript(big).Count <= 51);
+    }
+
+    [Fact]
     public void ChecksTheNewestStableVersionThroughTheFeed()
     {
         var seen = new List<string>();
@@ -251,10 +263,11 @@ public sealed class ChocolateyServiceTests
         return hit.Key is null ? ChocolateyTests.Feed() : ChocolateyTests.Feed(ChocolateyTests.Entry(hit.Key, hit.Value));
     }, _ => ChocolateyTests.Nupkg(("tools/chocolateyInstall.ps1", ChocolateyTests.Script)));
 
-    private static ServiceFixture Setup(out AdmiralService app)
+    private static ServiceFixture Setup(out AdmiralService app, bool chocoOn = true)
     {
         var f = new ServiceFixture();
         app = f.App;
+        app.Settings.Packages.ChocoEnabled = chocoOn;
         app.Settings.Packages.Folder = f.Temp.File("pk");
         foreach (var (id, name, ver) in new[] { ("Manual.7-Zip", "7-Zip", "23.01"), ("Manual.Inhouse", "Inhouse Tool", "1.0") })
         {
@@ -435,6 +448,35 @@ public sealed class ChocolateyServiceTests
         Assert.ThrowsAny<ArgumentException>(() => app.ChocoCheck());
         Assert.Null(app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddMinutes(30)));
         Assert.NotNull(app.ChocoCheckIfDue(DateTimeOffset.UtcNow.AddMinutes(61)));
+    }
+
+    [Fact]
+    public void TheFeatureIsOffByDefaultAndThenAsksNothing()
+    {
+        Assert.False(new Settings().Packages.ChocoEnabled);
+        Assert.Contains("choco_enabled", Config.Editable["packages"]);
+        using var f = Setup(out var app, chocoOn: false);
+        var log = new List<string>();
+        app.ChocoFetchOverride = Fake(new() { ["7zip"] = "24.08.0", ["googlechrome"] = "200.0" }, log);
+        app.ChocoAppPause = TimeSpan.Zero;
+        app.FullScan();
+        Assert.Throws<ArgumentException>(() => app.ChocoCheck());
+        Assert.Throws<ArgumentException>(() => app.ChocoSearch("7-Zip"));
+        Assert.Throws<ArgumentException>(() => app.PackageChocoSet("Manual.7-Zip", "7zip", "", ""));
+        Assert.Throws<ArgumentException>(() => app.PackageChocoSet("Manual.7-Zip", "", "", ""));
+        Assert.Null(app.ChocoCheckIfDue());
+        Assert.Empty(log);                                                   // nothing went to Chocolatey
+        // a match from when it was on does not show while it is off
+        app.Settings.Packages.ChocoEnabled = true;
+        app.ChocoCheck();
+        Assert.Contains(app.SoftwareList(), r => r.Choco is not null);
+        app.Settings.Packages.ChocoEnabled = false;
+        Assert.All(app.SoftwareList(), r => Assert.Null(r.Choco));
+        var key = app.SoftwareList().First(r => r.Name.StartsWith("7-Zip", StringComparison.Ordinal)).Key;
+        Assert.Null(app.SoftwareDetail(key)["choco"]);
+        Assert.All((List<PackageRow>)app.PackagesStatus()["packages"]!, r => Assert.Null(r.Choco));
+        app.Settings.Packages.ChocoEnabled = true;
+        Assert.Contains((List<PackageRow>)app.PackagesStatus()["packages"]!, r => r.Choco is not null);
     }
 
     [Fact]

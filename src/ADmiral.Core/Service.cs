@@ -446,6 +446,8 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// (the "choco" job looks up every installed program).</summary>
     public List<SoftwareListRow> SoftwareList()
     {
+        if (!ChocoEnabled)
+            return [.. SoftwareIndex().Values.Select(Software.ListRow).OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal)];
         var choco = ChocoByName();
         var apps = Store.ChocoApps();
         return [.. SoftwareIndex().Values.Select(e => Software.ListRow(e) with { Choco = SoftwareChocoFor(e, choco, apps) })
@@ -503,7 +505,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             .Select(v => new Row { ["version"] = v.Version, ["devices"] = DeviceList(e.Versions[v.Version], names) }).ToList();
         var state = VulnStateNow();
         var cpe = Vulns.CpeFor(e.Name);
-        var row = ListRow(e, SoftwareChocoFor(e, ChocoByName(), Store.ChocoApps()));
+        var row = ListRow(e, ChocoEnabled ? SoftwareChocoFor(e, ChocoByName(), Store.ChocoApps()) : null);
         row["all_versions"] = versions;
         row["cpe"] = cpe is { } c ? $"{c.Vendor}:{c.Product}" : null;
         row["vulnerabilities"] = (state.PerSoftware.GetValueOrDefault(e.Key) ?? []).Select(v => VulnRow(v, e.Key)).ToList();
@@ -795,7 +797,10 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     public Row PackagesStatus()
     {
         var lib = Library();
-        return new Row { ["folder"] = lib.Folder, ["manifest"] = lib.ManifestPath, ["packages"] = Pkg(lib.Rows) };
+        var rows = Pkg(lib.Rows);
+        // the Chocolatey matches only while the optional feature is on
+        return new Row { ["folder"] = lib.Folder, ["manifest"] = lib.ManifestPath,
+                         ["packages"] = ChocoEnabled ? rows : rows.Select(r => r with { Choco = null }).ToList() };
     }
 
     /// <summary>Start an upload into the library (write chunks, then Commit; dispose to abort).</summary>
@@ -866,7 +871,11 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// <summary>Replaces the Chocolatey requests (tests).</summary>
     internal ChocoFetch? ChocoFetchOverride { get; set; }
 
-    private ChocoFetch ChocoClient() => ChocoFetchOverride ?? (IsDemo ? Demo.ChocoFetch() : Chocolatey.MakeFetch(Settings.Proxy));
+    /// <summary>The optional Chocolatey feature is on (packages.choco_enabled).</summary>
+    public bool ChocoEnabled => Settings.Packages.ChocoEnabled;
+
+    /// <summary>Every Chocolatey request goes through here: refused while the feature is off.</summary>
+    private ChocoFetch ChocoClient() => !ChocoEnabled ? throw new ArgumentException(T("err.choco_off")) : ChocoFetchOverride ?? (IsDemo ? Demo.ChocoFetch() : Chocolatey.MakeFetch(Settings.Proxy));
 
     private static bool IsFetchFailure(Exception exc) =>
         exc is HttpRequestException or IOException or TaskCanceledException or OperationCanceledException or InvalidOperationException
@@ -887,6 +896,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// <paramref name="lang"/> filter the installer links. The match is checked right away (it must exist).</summary>
     public PackageEntry PackageChocoSet(string pkgId, string? input, string? arch, string? lang)
     {
+        if (!ChocoEnabled) throw new ArgumentException(T("err.choco_off"));
         var lib = Library();
         var a = Chocolatey.ValidArch(arch) ?? throw new ArgumentException(T("err.choco_arch"));
         var l = Chocolatey.ValidLang(lang) ?? throw new ArgumentException(T("err.choco_lang"));
@@ -922,6 +932,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// apps_checked, apps_matched, apps_newer}.</summary>
     public Dictionary<string, int> ChocoCheck(Progress? progress = null, string? onlyId = null)
     {
+        if (!ChocoEnabled) throw new ArgumentException(T("err.choco_off"));
         var whole = string.IsNullOrEmpty(onlyId);
         PackageLibrary? lib = null;
         List<PackageEntry> todo;
@@ -2603,7 +2614,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     public JobInfo? ChocoCheckIfDue(DateTimeOffset? now = null)
     {
         var hours = Settings.Packages.ChocoCheckHours;
-        if (hours <= 0) return null;
+        if (!ChocoEnabled || hours <= 0) return null;
         var meta = Store.UpdateReference().Meta;
         if (Db.ParseIso(meta.GetValueOrDefault(ChocoAttemptedKey)) is { } last)
         {

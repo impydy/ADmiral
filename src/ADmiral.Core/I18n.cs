@@ -97,6 +97,7 @@ public static partial class I18n
         ["log.pkg_catalog"] = ("Windows Update Catalog hash egyezik: {id}, {file}", "Windows Update Catalog hash matches: {id}, {file}"),
         ["err.catalog_none"] = ("A Windows Update Catalogban nincs ilyen fájl a(z) {kb} alatt ({n} bejegyzés átnézve). Lehet, hogy a fájl más, vagy a katalógus nem érhető el.", "No such file under {kb} in the Windows Update Catalog ({n} entries searched). The file may be a different one, or the catalog cannot be reached."),
         ["err.choco_fetch"] = ("A Chocolatey nem érhető el: {err}", "Chocolatey cannot be reached: {err}"),
+        ["err.choco_off"] = ("A Chocolatey funkció ki van kapcsolva (Beállítások > Csomagkönyvtár).", "The Chocolatey feature is turned off (Settings > Package library)."),
         ["err.choco_none"] = ("A Chocolatey-n nincs stabil {id} csomag.", "There is no stable Chocolatey package '{id}'."),
         ["err.choco_url"] = ("Ez nem Chocolatey csomag címe vagy azonosítója (pl. https://community.chocolatey.org/packages/firefox).", "Not a Chocolatey package page or ID (e.g. https://community.chocolatey.org/packages/firefox)."),
         ["err.choco_arch"] = ("A bitverzió x64, x86 vagy üres lehet.", "The bitness must be x64, x86 or empty."),

@@ -301,6 +301,7 @@ async function pkCatalog(id, file, auto = false) {
    A program package can be matched to a Chocolatey package (the "Chocolatey check" job does it by name where the hit
    is certain; here by hand: the package's page URL / ID, or a pick from the search). The check reads the newest
    stable version and the installer links of the package for the bitness and language set. Nothing is downloaded. */
+const pkChocoOn = () => !!S.status?.choco;   // the optional feature (Settings > Package library)
 const pkChocoPage = (id) => `https://community.chocolatey.org/packages/${encodeURIComponent(id)}`;
 
 function pkChocoBadge(p) {
@@ -412,12 +413,12 @@ function pkFilesRow(p) {
 function pkRow(p) {
   const wu = p.kind === "winupdate";
   const files = PK.open.has(p.id) ? pkFilesRow(p) : "";
-  const ver = `${esc(p.version)}${!wu && p.versions.length > 1 ? ` <span class="faint">${esc(tText("pk.n_versions", { n: p.versions.length }))}</span>` : ""}${wu ? "" : pkChocoBadge(p)}`;
+  const ver = `${esc(p.version)}${!wu && p.versions.length > 1 ? ` <span class="faint">${esc(tText("pk.n_versions", { n: p.versions.length }))}</span>` : ""}${wu || !pkChocoOn() ? "" : pkChocoBadge(p)}`;
   return `<tr data-pk="${esc(p.id)}"><td class="rn"></td><td>${icon(wu ? "patch" : "package", 16)}${esc(p.name)}</td><td class="mono">${esc(p.id)}</td><td>${esc(p.publisher)}</td><td>${ver}</td>
     <td class="num">${p.files.length ? esc(pkSize(p.size)) : ""}</td><td>${esc(fmtDate(p.downloaded))}</td><td>${pkState(p)}</td>
     <td class="nowrap">${wu ? `<button class="btn" data-pkact="compat" data-id="${esc(p.id)}"${p.files.length ? "" : " disabled"} title="${esc(t("pk.wu.compat_tip"))}">${esc(t("pk.wu.compat_btn"))}</button> `
                            : `<button class="btn" data-pkact="addfile" data-id="${esc(p.id)}">${esc(t("pk.addfile_row"))}</button>
-                              <button class="btn" data-pkact="choco" data-id="${esc(p.id)}" title="${esc(t("pk.ch.row_tip"))}">${esc(t("pk.ch.row"))}</button> `}
+                              ${pkChocoOn() ? `<button class="btn" data-pkact="choco" data-id="${esc(p.id)}" title="${esc(t("pk.ch.row_tip"))}">${esc(t("pk.ch.row"))}</button>` : ""} `}
     <button class="btn" data-pkact="verify" data-id="${esc(p.id)}"${p.files.length ? "" : " disabled"}>${esc(t("pk.verify"))}</button>
     <button class="btn" data-pkact="remove" data-id="${esc(p.id)}">${esc(t("pk.remove"))}</button></td></tr>${files}`;
 }
@@ -493,13 +494,14 @@ function renderPackagesPage(el) {
      <button class="btn" data-pkhead="file">${icon("copy", 16)}${esc(t("pk.addfile"))}</button>
      <button class="btn" data-pkhead="wu" disabled title="${esc(t("pk.wu.need_query"))}">${icon("patch", 16)}${esc(t("pk.wu.btn"))}</button>
      <button class="btn" data-pkhead="verify">${esc(t("pk.verify_all"))}</button>
-     <button class="btn" data-pkhead="choco" title="${esc(t("pk.ch.btn_tip"))}">${icon("refresh", 16)}${esc(t("pk.ch.btn"))}</button>
+     ${pkChocoOn() ? `<button class="btn" data-pkhead="choco" title="${esc(t("pk.ch.btn_tip"))}">${icon("refresh", 16)}${esc(t("pk.ch.btn"))}</button>` : ""}
      <input class="page-filter" id="pk-filter" type="search" placeholder="${esc(t("page.filter"))}" value="${esc(PK.filter)}">`)
     + `<div class="faint mono" id="pk-info" style="padding:2px 10px"></div><div class="grid-wrap" id="pkgrid" tabindex="0"></div>`;
   $('[data-pkhead="file"]', el).onclick = () => pkPick();
   $('[data-pkhead="new"]', el).onclick = () => pkNewDialog();
   $('[data-pkhead="wu"]', el).onclick = () => pkWuDialog();
-  $('[data-pkhead="choco"]', el).onclick = () => startJob("choco");
+  const chocoBtn = $('[data-pkhead="choco"]', el);
+  if (chocoBtn) chocoBtn.onclick = () => startJob("choco");
   let tmr;
   $("#pk-filter", el).oninput = (e) => { clearTimeout(tmr); tmr = setTimeout(() => { PK.filter = e.target.value; drawPackages(); }, 120); };
   $('[data-pkhead="verify"]', el).onclick = () => guard(async () => {
@@ -514,7 +516,7 @@ function renderPackagesPage(el) {
       if (b.dataset.pkact === "addfile") return pkPick(id);
       if (b.dataset.pkact === "catalog") return pkCatalog(id, b.dataset.file);
       if (b.dataset.pkact === "compat") return pkCompatDialog(id);
-      if (b.dataset.pkact === "choco") return pkChocoDialog(id);
+      if (b.dataset.pkact === "choco") return pkChocoOn() && pkChocoDialog(id);
       if (b.dataset.pkact === "vendor") {
         const file = b.dataset.file;
         return guard(async () => {

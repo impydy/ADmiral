@@ -20,16 +20,18 @@ function csvText(header, rows) {
 }
 
 /* ================================================================== software list */
-const SW_COLS = [
+const SW_ALL_COLS = [
   { id: "name", get: (s) => s.name.toLowerCase(), html: (s) => `${icon("apps", 16)}${esc(s.name)}` },
   { id: "publisher", get: (s) => s.publisher.toLowerCase(), html: (s) => esc(s.publisher) },
   { id: "devices", get: (s) => s.devices, num: true, html: (s) => String(s.devices) },
   { id: "version_count", get: (s) => s.version_count, num: true, html: (s) => String(s.version_count) },
   // the newest stable Chocolatey version (through the package library's match, or the program's own match by name);
   // sorted by how many computers have an older one
-  { id: "choco", get: (s) => (s.choco ? 1 + s.choco.older : 0), html: (s) => swChocoCell(s.choco) },
+  { id: "choco", choco: true, get: (s) => (s.choco ? 1 + s.choco.older : 0), html: (s) => swChocoCell(s.choco) },
   { id: "spread", get: (s) => (s.versions[0]?.version || ""), html: (s) => esc(spread(s)) },
 ];
+// the Chocolatey column only while the optional feature is on (Settings > Package library)
+const swCols = () => SW_ALL_COLS.filter((c) => !c.choco || S.status?.choco);
 const swChocoText = (c) => (!c ? "" : c.older > 0 ? tText("sw.choco_newer", { v: c.latest, n: c.older }) : tText("sw.choco_current", { v: c.latest }));
 function swChocoCell(c) {
   if (!c) return "";
@@ -42,7 +44,7 @@ function swFiltered() {
   const q = SW.filter.trim().toLowerCase();
   let rows = SW.list || [];
   if (q) rows = rows.filter((s) => [s.name, s.publisher, ...s.versions.map((v) => v.version)].join(" ").toLowerCase().includes(q));
-  const col = SW_COLS.find((c) => c.id === SW.sort.key) || SW_COLS[0];
+  const col = swCols().find((c) => c.id === SW.sort.key) || SW_ALL_COLS[0];
   return [...rows].sort((a, b) => {
     const x = col.get(a), y = col.get(b);
     return (x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name)) * SW.sort.dir;
@@ -54,8 +56,9 @@ function drawSoftware() {
   if (!wrap) return;
   const rows = swFiltered();
   SW.shown = rows;
-  const head = `<th class="rn"></th>` + SW_COLS.map((c) => `<th data-swsort="${c.id}">${esc(t("swcol." + c.id))}${SW.sort.key === c.id ? `<span class="arr">${SW.sort.dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("");
-  const body = rows.slice(0, 3000).map((s) => `<tr data-swkey="${esc(s.key)}"${SW.sel === s.key ? ' class="sel"' : ""}><td class="rn"></td>${SW_COLS.map((c) => `<td class="${c.num ? "num" : ""}">${c.html(s)}</td>`).join("")}</tr>`).join("");
+  const cols = swCols();
+  const head = `<th class="rn"></th>` + cols.map((c) => `<th data-swsort="${c.id}">${esc(t("swcol." + c.id))}${SW.sort.key === c.id ? `<span class="arr">${SW.sort.dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("");
+  const body = rows.slice(0, 3000).map((s) => `<tr data-swkey="${esc(s.key)}"${SW.sel === s.key ? ' class="sel"' : ""}><td class="rn"></td>${cols.map((c) => `<td class="${c.num ? "num" : ""}">${c.html(s)}</td>`).join("")}</tr>`).join("");
   wrap.innerHTML = rows.length ? `<table class="grid"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="empty">${esc(t("sw.empty"))}</div>`;
   $("#sb-left").textContent = tText("sw.count", { n: rows.length });
 }
@@ -86,8 +89,9 @@ function renderSoftwarePage(el) {
   $$("[data-swact]", el).forEach((b) => (b.onclick = () => {
     if (b.dataset.swact === "details") { if (SW.sel) openSoftware(SW.sel); return; }
     const rows = swFiltered();
-    saveText("ADmiral-software.csv", csvText([t("swcol.name"), t("swcol.publisher"), t("swcol.devices"), t("swcol.version_count"), t("swcol.choco"), t("swcol.spread")],
-      rows.map((s) => [s.name, s.publisher, s.devices, s.version_count, swChocoText(s.choco), spread(s)])));
+    const ch = !!S.status?.choco;
+    saveText("ADmiral-software.csv", csvText([t("swcol.name"), t("swcol.publisher"), t("swcol.devices"), t("swcol.version_count"), ...(ch ? [t("swcol.choco")] : []), t("swcol.spread")],
+      rows.map((s) => [s.name, s.publisher, s.devices, s.version_count, ...(ch ? [swChocoText(s.choco)] : []), spread(s)])));
   }));
   (async () => {
     SW.list = (await guard(() => api("GET", "/api/software"))) || SW.list || [];
