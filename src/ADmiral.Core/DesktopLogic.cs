@@ -169,6 +169,53 @@ public static partial class DesktopLogic
         return Path.Combine(home, "webview");
     }
 
+    /// <summary>Where the WebView2 profile may live, in the order to try: the per-user folder of
+    /// <see cref="WebViewDir"/>, then (when that one cannot be used, e.g. an elevated start under another account whose
+    /// %LOCALAPPDATA% the Edge process cannot write) a per-user folder in the data folder (<c>webview-users\&lt;SID&gt;</c>,
+    /// restricted like the data folder) and last the user's temp folder.</summary>
+    public static List<string> WebViewDirCandidates(string home, DesktopEnv env, string? userSid)
+    {
+        ArgumentNullException.ThrowIfNull(env);
+        var dirs = new List<string> { WebViewDir(home, env) };
+        void Add(string dir)
+        {
+            if (!dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)) dirs.Add(dir);
+        }
+        if (env.IsWindows && userSid is { Length: > 0 } && SafeSidRe().IsMatch(userSid))
+            Add(Path.Combine(home, "webview-users", userSid));
+        if (env.IsWindows && (env.GetEnv("TEMP") ?? env.GetEnv("TMP")) is { Length: > 0 } temp && Path.IsPathRooted(temp))
+            Add(Path.Combine(temp, AppName + "-webview"));
+        return dirs;
+    }
+
+    [GeneratedRegex(@"^S-1-[0-9-]+$")]
+    private static partial Regex SafeSidRe();
+
+    /// <summary>Why <paramref name="dir"/> cannot hold the WebView2 profile (null = it can): the folder (and its
+    /// <c>EBWebView</c> subfolder, if there is one) must be creatable and writable by this process.</summary>
+    public static string? WebViewDirProblem(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var probeIn = new List<string> { dir };
+            var ebw = Path.Combine(dir, "EBWebView");
+            if (Directory.Exists(ebw)) probeIn.Add(ebw);
+            foreach (var d in probeIn)
+            {
+                var probe = Path.Combine(d, ".admiral-probe-" + Guid.NewGuid().ToString("N"));
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+            }
+            return null;
+        }
+        catch (Exception exc) when (exc is IOException or UnauthorizedAccessException or ArgumentException
+                                        or NotSupportedException or System.Security.SecurityException)
+        {
+            return $"{dir}: {exc.Message}";
+        }
+    }
+
     /// <summary>Written by the installer next to the exe: the accounts it gave modify rights on the data folder (the
     /// installing user, <c>/DATAUSER=</c>, the retry-service account), one per line, as <c>DOMAIN\name</c> or <c>*SID</c>.
     /// It lives in the program folder (administrators only), never in the data folder it describes.</summary>
@@ -405,17 +452,57 @@ public static partial class DesktopLogic
         return new AdmiralService(settings, configPath: cfg, secrets: secrets, applyProcessSettings: applyProcessSettings);
     }
 
-    /// <summary>The text of the start-up failure dialog (with a hint for a missing WebView2 runtime).</summary>
-    public static string StartupFailureText(Exception exc, string home)
+    /// <summary>One log line about a WebView2 profile folder that failed: whether it and its <c>EBWebView</c> subfolder
+    /// exist, who owns them, whether this process can write them (<paramref name="owner"/> = (SID, name) of a path).</summary>
+    public static string WebViewDirReport(string dir, Func<string, (string Sid, string Name)> owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        string One(string d)
+        {
+            if (!Directory.Exists(d)) return $"{d}: missing";
+            var (sid, name) = owner(d);
+            var who = sid.Length == 0 ? "unknown" : name.Length > 0 ? $"{name} ({sid})" : sid;
+            return $"{d}: owner {who}, {(WebViewDirProblem(d) is { } p ? "not writable: " + p : "writable")}";
+        }
+        return One(dir) + "; " + One(Path.Combine(dir, "EBWebView"));
+    }
+
+    /// <summary>The text of the start-up failure dialog: a hint for a missing WebView2 runtime, or for a WebView2
+    /// window that could not start (its profile folder not writable, held by a leftover process ...).
+    /// <paramref name="webviewDirs"/> = the profile folders that were tried.</summary>
+    public static string StartupFailureText(Exception exc, string home, IReadOnlyList<string>? webviewDirs = null)
     {
         ArgumentNullException.ThrowIfNull(exc);
         var all = exc.ToString();
         var hint = "";
-        if (all.Contains("WebView2", StringComparison.OrdinalIgnoreCase))
+        if (all.Contains("WebView2RuntimeNotFound", StringComparison.OrdinalIgnoreCase)
+            || (all.Contains("WebView2", StringComparison.OrdinalIgnoreCase) && exc.Message.Contains("runtime", StringComparison.OrdinalIgnoreCase)))
+        {
             hint = "\n\nADmiral needs the Microsoft Edge WebView2 Runtime. It is built into Windows 10/11; on Windows "
                    + "Server install Microsoft's Evergreen WebView2 Runtime.\n"
                    + "Az ADmiral ablakához a Microsoft Edge WebView2 Runtime szükséges (Windows Serveren telepítse az "
                    + "„Evergreen WebView2 Runtime”-ot).";
+        }
+        else if (all.Contains("CoreWebView2", StringComparison.Ordinal) || webviewDirs is { Count: > 0 })
+        {
+            var dirs = webviewDirs is { Count: > 0 } ? "\n" + string.Join("\n", webviewDirs.Select(d => "  • " + d)) : "";
+            hint = "\n\nAz ADmiral ablakát megjelenítő Microsoft Edge (WebView2) nem tudott elindulni. Leggyakrabban azért, "
+                   + "mert nem tudja írni a saját profilmappáját, vagy egy korábbi indításból még fut egy msedgewebview2.exe."
+                   + $" A kipróbált mappák:{dirs}\n\n"
+                   + "Teendők:\n"
+                   + "1. Zárja be az összes ADmiral ablakot, és a Feladatkezelőben állítsa le a megmaradt "
+                   + "„Microsoft Edge WebView2” (msedgewebview2.exe) folyamatokat.\n"
+                   + "2. Törölje a fenti mappák közül az elsőt (csak böngészőadatot tartalmaz, az ADmiral adatai nem vesznek el), "
+                   + "majd indítsa újra az ADmiralt.\n"
+                   + "3. Ellenőrizze, hogy az ADmiralt indító fióknak van-e írási joga a mappára (Tulajdonságok → "
+                   + "Biztonság), és hogy nem egy másik fiókból vagy gépről másolt profilmappáról van-e szó.\n"
+                   + "4. Ha továbbra sem indul: a víruskereső / alkalmazásvédelem (pl. Controlled Folder Access, AppLocker) "
+                   + "tilthatja az msedgewebview2.exe-t ebben a mappában.\n\n"
+                   + "The window's Microsoft Edge WebView2 could not start: usually it cannot write its profile folder, or "
+                   + "an msedgewebview2.exe from an earlier start still holds it. Close ADmiral, end the leftover "
+                   + "msedgewebview2.exe processes, delete the first folder above and start again; check that the account "
+                   + "starting ADmiral may write the folder.";
+        }
         return $"ADmiral could not start:\n\n{exc.Message}{hint}\n\nDetails: {Path.Combine(home, "logs", Diag.LogFile)}";
     }
 

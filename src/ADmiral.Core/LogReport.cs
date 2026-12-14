@@ -42,6 +42,7 @@ public sealed partial class Anonymizer
         "administrator", "admin", "guest", "system", "local", "localhost", "krbtgt", "public", "default", "all users",
         "default user", "users", "computers", "domain", "builtin", "nt authority", "network service", "local service",
         "everyone", "authenticated users", "workgroup", "true", "false", "none", "null", "admiral",
+        "administrators", "authority", "trustedinstaller", "creator owner", "owner rights", "interactive",
     ];
 
     private static readonly HashSet<string> CodePackages =
@@ -77,6 +78,14 @@ public sealed partial class Anonymizer
     [GeneratedRegex(@"[\p{L}\p{N}][\w$.-]*")]
     private static partial Regex Token();
 
+    // the suffixes Windows adds to a profile folder name: user.DOMAIN (NetBIOS, upper case), user.000 / user.DOMAIN.001
+    [GeneratedRegex(@"^(?<base>.+?)(?:\.(?<dom>(?=[A-Z0-9-]*[A-Z])[A-Z0-9][A-Z0-9-]{1,14}))?(?:\.\d{3})*\z")]
+    private static partial Regex ProfileSuffix();
+
+    // a domain or machine SID (S-1-5-21-a-b-c) with its RID
+    [GeneratedRegex(@"\bS-1-5-21-(\d{1,10}-\d{1,10}-\d{1,10})(?:-(\d{1,10}))?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Sid();
+
     [GeneratedRegex(@"(?:DC=[^,;\s""]+,?\s*)+", RegexOptions.IgnoreCase)]
     private static partial Regex DcRun();
 
@@ -101,7 +110,7 @@ public sealed partial class Anonymizer
     /// <summary>kind (HOST, USER, DOMAIN, OU, NAME) -> the (lower-case) names replaced.</summary>
     public Dictionary<string, HashSet<string>> Found { get; } = new()
     {
-        ["HOST"] = [], ["USER"] = [], ["DOMAIN"] = [], ["OU"] = [], ["NAME"] = [], ["IP"] = [],
+        ["HOST"] = [], ["USER"] = [], ["DOMAIN"] = [], ["OU"] = [], ["NAME"] = [], ["IP"] = [], ["DOMSID"] = [], ["RID"] = [],
     };
 
     public Anonymizer(byte[]? key = null) => _key = key ?? RandomNumberGenerator.GetBytes(32);
@@ -118,7 +127,7 @@ public sealed partial class Anonymizer
     public void AddDomain(object? name)
     {
         var n = Clean(name);
-        if (n.Length == 0 || n is "local" or "localhost" or "workgroup") return;
+        if (n.Length == 0 || Keep.Contains(n) || n.All(char.IsDigit)) return;                // BUILTIN, NT AUTHORITY ... stay readable
         Domains.Add(n);
         if (n.Contains('.'))                               // corp.example.com -> NetBIOS guess "corp"
         {
@@ -161,6 +170,27 @@ public sealed partial class Anonymizer
         if (Ok(n)) Users.Add(n);
     }
 
+    /// <summary>A C:\Users\&lt;folder&gt; name: the account name, with the suffix Windows may add (.DOMAIN, .000)
+    /// split off, so that the folder gets the same USER- token as the account (USER-x.DOMAIN-y.000).</summary>
+    public void AddProfileFolder(string folder)
+    {
+        var m = ProfileSuffix().Match(folder.Trim());
+        if (!m.Success)
+        {
+            AddUser(folder);
+            return;
+        }
+        var dom = m.Groups["dom"].Value;
+        // an upper-case last part is the domain suffix, unless the whole name is upper case (KOVACS.BELA)
+        if (dom.Length > 0 && m.Groups["base"].Value.Any(char.IsLower)) AddDomain(dom);
+        else if (dom.Length > 0)
+        {
+            AddUser(m.Groups["base"].Value + "." + dom);
+            return;
+        }
+        AddUser(m.Groups["base"].Value);
+    }
+
     public void AddDn(object? dn)
     {
         var labels = DnPart().Matches(dn?.ToString() ?? "")
@@ -188,7 +218,7 @@ public sealed partial class Anonymizer
             AddUser(user);
         }
         foreach (Match m in Unc().Matches(text)) AddHost(m.Groups[1].Value);
-        foreach (Match m in Profile().Matches(text)) AddUser(m.Groups[1].Value);
+        foreach (Match m in Profile().Matches(text)) AddProfileFolder(m.Groups[1].Value);
         foreach (Match m in DcRun().Matches(text)) AddDn(m.Value);
     }
 
@@ -222,6 +252,12 @@ public sealed partial class Anonymizer
         var whole = Word(core);                           // dotted user names: kovacs.bela, anna.nagy
         if (whole is not null) return whole + trail;
         var parts = core.Split('.');
+        for (var i = parts.Length - 1; i >= 1; i--)        // a profile folder: kovacs.bela.CORP, kovacs.bela.000
+        {
+            var user = string.Join(".", parts[..i]).ToLowerInvariant();
+            if (user.Contains('.') && Users.Contains(user))
+                return $"{MakeToken("USER", user)}.{ReplacePieces(parts[i..])}{trail}";
+        }
         var low = core.ToLowerInvariant();
         // module names (admiral.web, impacket.smb3) and file names (service.py) are never names
         if (CodePackages.Contains(parts[0].ToLowerInvariant()) || FileExts.Contains(parts[^1].ToLowerInvariant())) return tok;
@@ -262,8 +298,22 @@ public sealed partial class Anonymizer
         return MakeToken("IP", ip.ToString());
     }
 
+    /// <summary>A domain / machine SID: the identifier part becomes a DOMSID- token (the same domain, the same token,
+    /// so a local account and a domain account stay distinguishable); a well-known RID (&lt; 1000: 500 Administrator,
+    /// 512 Domain Admins ...) stays, an account's RID becomes a RID- token. The same SID is always the same text.</summary>
+    private string SidText(Match m)
+    {
+        var dom = MakeToken("DOMSID", m.Groups[1].Value);
+        if (!m.Groups[2].Success) return $"S-1-5-21-{dom}";
+        var rid = m.Groups[2].Value;
+        return long.TryParse(rid, out var r) && r < 1000
+            ? $"S-1-5-21-{dom}-{rid}"
+            : $"S-1-5-21-{dom}-{MakeToken("RID", m.Groups[1].Value + "-" + rid)}";
+    }
+
     public string Apply(string text)
     {
+        text = Sid().Replace(text, SidText);
         text = IpAddr().Replace(text, Ip);
         text = DnPart().Replace(text, Dn);
         return Token().Replace(text, Dotted);
@@ -436,7 +486,8 @@ public static partial class LogReport
         {
             $"ADmiral log package {reportId}", $"Created: {Db.UtcNow()}", $"Program: {Diag.DescribeEnvironment()}", "",
             "Computer, user and domain names are replaced by keyed hashes (HOST-, USER-, DOMAIN-, OU-, NAME-",
-            "tokens). The same name has the same token in every file of this package; the key was discarded.",
+            "tokens), the parts of security IDs by DOMSID- / RID- tokens. The same name has the same token in",
+            "every file of this package (an account and its C:\\Users profile folder too); the key was discarded.",
             "Replaced: " + (counts.Count > 0 ? string.Join(", ", counts.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Value} {kv.Key}")) : "nothing"),
             "",
             "Files: " + string.Join(", ", outFiles.Keys.Order(StringComparer.Ordinal)),

@@ -78,6 +78,44 @@ public sealed class DesktopDataDirTests
         Assert.Equal(Path.Combine("/data", "webview"), DesktopLogic.WebViewDir("/data", Env(null, vars, false)));
     }
 
+    [Fact]
+    public void WebViewProfileHasFallbacks()
+    {
+        var vars = new Dictionary<string, string>
+        {
+            ["LOCALAPPDATA"] = @"C:\Users\x\AppData\Local", ["TEMP"] = Path.Combine(Path.GetTempPath(), "t"),
+        };
+        var dirs = DesktopLogic.WebViewDirCandidates("/data", Env(null, vars, true), "S-1-5-21-1-2-3-1001");
+        Assert.Equal(
+            [
+                Path.Combine(@"C:\Users\x\AppData\Local", "ADmiral", "webview"),
+                Path.Combine("/data", "webview-users", "S-1-5-21-1-2-3-1001"),
+                Path.Combine(Path.GetTempPath(), "t", "ADmiral-webview"),
+            ], dirs);
+        // no SID (or a strange one), not Windows: only what is safe
+        Assert.Equal(2, DesktopLogic.WebViewDirCandidates("/data", Env(null, vars, true), "..\\evil").Count);
+        Assert.Equal([Path.Combine("/data", "webview")], DesktopLogic.WebViewDirCandidates("/data", Env(null, vars, false), "S-1-5-18"));
+    }
+
+    [Fact]
+    public void WebViewDirProblemProbesTheFolder()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "admiral-wv-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "EBWebView"));
+            Assert.Null(DesktopLogic.WebViewDirProblem(dir));
+            Assert.Empty(Directory.GetFiles(dir, "*", SearchOption.AllDirectories));      // the probe files are gone
+            var file = Path.Combine(dir, "afile");
+            File.WriteAllText(file, "");
+            Assert.NotNull(DesktopLogic.WebViewDirProblem(file));                           // a file, not a folder
+            var report = DesktopLogic.WebViewDirReport(dir, _ => ("S-1-5-21-9", @"DOM\adm"));
+            Assert.Contains(@"owner DOM\adm (S-1-5-21-9), writable", report);
+            Assert.Contains("missing", DesktopLogic.WebViewDirReport(Path.Combine(dir, "nope"), _ => ("", "")));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     private sealed class FakeAcl(params IReadOnlyList<string>[] answers) : IFileSecurity
     {
         private int _calls;
@@ -295,6 +333,20 @@ public sealed class DesktopDataDirTests
         var other = DesktopLogic.StartupFailureText(new IOException("disk full"), "/d");
         Assert.DoesNotContain("WebView2", other);
         Assert.Contains("disk full", other);
+    }
+
+    [Fact]
+    public void StartupFailureExplainsTheWebView2ProfileFolder()
+    {
+        Exception exc;
+        try { throw new System.Runtime.InteropServices.COMException("Katasztrofális hiba (0x8000FFFF (E_UNEXPECTED))", unchecked((int)0x8000FFFF)); }
+        catch (Exception e) { exc = e; }
+        var text = DesktopLogic.StartupFailureText(exc, "/d", [@"C:\Users\x\AppData\Local\ADmiral\webview", @"C:\ProgramData\ADmiral\webview-users\S-1"]);
+        Assert.Contains("E_UNEXPECTED", text);
+        Assert.Contains(@"C:\Users\x\AppData\Local\ADmiral\webview", text);
+        Assert.Contains("msedgewebview2.exe", text);
+        Assert.Contains("profilmapp", text);
+        Assert.DoesNotContain("Evergreen", text);                // not a missing runtime
     }
 }
 
