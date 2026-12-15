@@ -612,6 +612,29 @@ public static partial class DesktopLogic
         return Path.Combine(folder, LogReport.OutDir, packageId);
     }
 
+    /// <summary>One anonymized log package (<c>ADM-XXXX-XXXX</c>) as a .zip.</summary>
+    public static byte[] LogPackageZip(string? installedFolder, string home, string packageId)
+    {
+        if (string.IsNullOrEmpty(packageId)) throw new ArgumentException("not a log package id");
+        var folder = LogsFolder(installedFolder, home, packageId);
+        if (!Directory.Exists(folder)) throw new InvalidOperationException("the log package no longer exists");
+        using var buf = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buf, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions
+                     { RecurseSubdirectories = false, AttributesToSkip = FileAttributes.ReparsePoint }).OrderBy(f => f.Name, StringComparer.Ordinal))
+            {
+                if (f.Length > MaxSaveBytes) continue;
+                var entry = zip.CreateEntry(f.Name, System.IO.Compression.CompressionLevel.Optimal);
+                using var to = entry.Open();
+                using var from = f.OpenRead();
+                from.CopyTo(to);
+            }
+        }
+        if (buf.Length > MaxSaveBytes) throw new ArgumentException("the file is too large");
+        return buf.ToArray();
+    }
+
     [GeneratedRegex(@"\A" + LogReport.IdPattern + @"\z")]
     private static partial Regex LogPackageIdRe();
 }
@@ -730,26 +753,10 @@ public sealed class DesktopBridge(IDesktopShell shell, string home, Action<strin
     /// itself; the package holds no names, so a copy outside is fine. Returns the saved path (null = cancelled).</summary>
     public string? SaveLogPackage(string packageId)
     {
-        if (string.IsNullOrEmpty(packageId)) throw new ArgumentException("not a log package id");
-        var folder = DesktopLogic.LogsFolder(logFolder?.Invoke() ?? Diag.InstalledFolder, home, packageId);
-        if (!Directory.Exists(folder)) throw new InvalidOperationException("the log package no longer exists");
-        using var buf = new MemoryStream();
-        using (var zip = new System.IO.Compression.ZipArchive(buf, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
-        {
-            foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions
-                     { RecurseSubdirectories = false, AttributesToSkip = FileAttributes.ReparsePoint }).OrderBy(f => f.Name, StringComparer.Ordinal))
-            {
-                if (f.Length > DesktopLogic.MaxSaveBytes) continue;
-                var entry = zip.CreateEntry(f.Name, System.IO.Compression.CompressionLevel.Optimal);
-                using var to = entry.Open();
-                using var from = f.OpenRead();
-                from.CopyTo(to);
-            }
-        }
-        if (buf.Length > DesktopLogic.MaxSaveBytes) throw new ArgumentException("the file is too large");
+        var zip = DesktopLogic.LogPackageZip(logFolder?.Invoke() ?? Diag.InstalledFolder, home, packageId);
         var path = shell.PickSaveFile(packageId + ".zip");
         if (string.IsNullOrEmpty(path)) return null;
-        File.WriteAllBytes(path, buf.ToArray());
+        File.WriteAllBytes(path, zip);
         return path;
     }
 

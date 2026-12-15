@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The native window (Avalonia) that will replace src/ADmiral.Desktop (WinForms + WebView2). It calls AdmiralService
+       directly: no browser engine, no local HTTP port, no token. Runs on Windows; on Linux for development:
+         dotnet run -\-project src/ADmiral.Avalonia -\- -\-demo -\-home /tmp/admiral-demo      (Debug builds only: -\-demo) -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ADmiral.Avalonia</AssemblyName>
+    <RootNamespace>ADmiral.Ui</RootNamespace>
+    <AssemblyTitle>ADmiral</AssemblyTitle>
+    <Description>ADmiral</Description>
+    <Copyright>TidecrestLabs</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationIcon>..\ADmiral.Web\wwwroot\admiral.ico</ApplicationIcon>
+    <ApplicationManifest>..\ADmiral.Desktop\app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>en;hu</SatelliteResourceLanguages>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <!-- CA1416: the linked Windows-only files below are guarded by OperatingSystem.IsWindows() in Program.cs -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ADmiral.Core\ADmiral.Core.csproj" />
+    <ProjectReference Include="..\ADmiral.Web\ADmiral.Web.csproj" />   <!-- the sync listener only -->
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Controls.DataGrid" Version="12.1.2" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
+  </ItemGroup>
+
+  <!-- shared with the WebView2 window until that is removed -->
+  <ItemGroup>
+    <Compile Include="..\ADmiral.Desktop\NativeMethods.cs" Link="Windows\NativeMethods.cs" />
+    <Compile Include="..\ADmiral.Desktop\Shell.cs" Link="Windows\Shell.cs" />
+    <Compile Include="..\ADmiral.Desktop\WindowsRetryService.cs" Link="Windows\WindowsRetryService.cs" />
+    <Compile Include="..\ADmiral.Desktop\RetryServiceHost.cs" Link="Windows\RetryServiceHost.cs" />
+    <!-- one source for texts and icons: the web UI's own files -->
+    <EmbeddedResource Include="..\ADmiral.Web\wwwroot\i18n.js" LogicalName="i18n.js" />
+    <EmbeddedResource Include="..\ADmiral.Web\wwwroot\icons.js" LogicalName="icons.js" />
+    <EmbeddedResource Include="..\ADmiral.Web\wwwroot\*.svg" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\ADmiral.Web\wwwroot\admiral.ico" LogicalName="admiral.ico" />
+    <InternalsVisibleTo Include="ADmiral.Avalonia.Tests" />
+  </ItemGroup>
+
+</Project>

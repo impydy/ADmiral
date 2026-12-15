@@ -1,0 +1,473 @@
+#pragma warning disable CA1001 // _closed lives as long as the window
+using System.Text.Json.Nodes;
+using ADmiral.Core;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using static ADmiral.Ui.Strings;
+
+namespace ADmiral.Ui;
+
+/// <summary>Something shown above the window (a dialog, the computer window) until it is closed.</summary>
+internal sealed record Layer(Control View, Action Close);
+
+// Dialogs and the actions on the selected computers.
+internal sealed partial class MainWindow
+{
+    private const string KofiUrl = "https://ko-fi.com/tidecrestlabs";
+    private readonly List<Layer> _layerStack = [];
+    private ComputerWindow? _computer;
+
+    private Layer Push(Control box, Action? onClose, double dim, VerticalAlignment align)
+    {
+        box.VerticalAlignment = align;
+        box.HorizontalAlignment = HorizontalAlignment.Center;
+        var view = new Panel { Background = new SolidColorBrush(Colors.Black, dim), Children = { box } };
+        KeyboardNavigation.SetTabNavigation(view, KeyboardNavigationMode.Cycle);
+        Layer? layer = null;
+        layer = new Layer(view, () =>
+        {
+            if (!_layerStack.Remove(layer!)) return;
+            _layers.Children.Remove(view);
+            onClose?.Invoke();
+        });
+        _layers.Children.Add(view);
+        _layerStack.Add(layer);
+        return layer;
+    }
+
+    /// <summary>A dialog: title bar with ✕, the content, and the buttons (right-aligned).</summary>
+    public Layer Dialog(string title, Control body, Control[]? buttons = null, double width = 720, Action? onClose = null)
+    {
+        Layer? layer = null;
+        var x = new Button { Content = "✕" }.Cls("x");
+        x.Click += (_, _) => layer!.Close();
+        Avalonia.Automation.AutomationProperties.SetName(x, T("d.close"));
+        var head = Ui.Boxed(new DockPanel { Children = { x.Docked(Dock.Right), Ui.Text(title) } }, "Bar", "BorderSoft", new Thickness(0, 0, 0, 1), new Thickness(12, 6, 4, 6));
+        var foot = Ui.Row(8, buttons ?? [Ui.Btn(T("d.close"), () => layer!.Close())]);
+        foot.HorizontalAlignment = HorizontalAlignment.Right;
+        var box = Ui.Boxed(new DockPanel
+        {
+            Children =
+            {
+                head.Docked(Dock.Top), Ui.Boxed(foot, "Win", "BorderSoft", new Thickness(0, 1, 0, 0), new Thickness(14, 10)).Docked(Dock.Bottom),
+                new ScrollViewer { Content = body, Padding = new Thickness(14) },
+            },
+        }, "Win", "Accent");
+        box.Width = Math.Min(width, Math.Max(300, Bounds.Width - 32));
+        box.MaxHeight = Math.Max(300, Bounds.Height * 0.84);
+        box.Margin = new Thickness(0, Bounds.Height * 0.07, 0, 0);
+        box.BoxShadow = BoxShadows.Parse("0 10 40 0 #59000000");
+        layer = Push(box, onClose, 0.3, VerticalAlignment.Top);
+        return layer;
+    }
+
+    private static void FocusSoon(Control c) => Dispatcher.UIThread.Post(() => c.Focus(), DispatcherPriority.Loaded);
+
+    /// <summary>OK / Cancel. <paramref name="safe"/>: a risky choice - Cancel has the focus, so Enter means Cancel.</summary>
+    public Task<bool> Confirm(string text, bool safe = false, string title = "ADmiral", string? yesText = null)
+    {
+        var done = new TaskCompletionSource<bool>();
+        Layer? layer = null;
+        var no = Ui.Btn(T("d.cancel"), () => layer!.Close());
+        var yes = Ui.Btn(yesText ?? T("d.ok"), () =>
+        {
+            done.TrySetResult(true);
+            layer!.Close();
+        }, primary: true);
+        layer = Dialog(title, new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, [no, yes], 460, () => done.TrySetResult(false));
+        FocusSoon(safe ? no : yes);
+        return done.Task;
+    }
+
+    // ------------------------------------------------------------------ about the selection
+    private bool NeedSelection()
+    {
+        if (State.Selected.Count > 0) return false;
+        Toast(T("need_selection"), bad: true);
+        return true;
+    }
+
+    private void OpenSelected()
+    {
+        if (NeedSelection()) return;
+        var g = (_grid?.View.SelectedItem as Comp)?.Guid;
+        OpenComputer(g is not null && State.Selected.Contains(g) ? g : State.Selected.First());
+    }
+
+    public void OpenComputer(string guid)
+    {
+        var list = (_list.Exists(c => c.Guid == guid) ? _list : State.Computers).Select(c => c.Guid).ToList();
+        var win = _computer = new ComputerWindow(this, list, guid);
+        win.Root.Width = Math.Min(1180, Bounds.Width - 40);
+        win.Root.Height = Math.Min(860, Bounds.Height - 40);
+        win.Layer = Push(win.Root, () =>
+        {
+            if (_computer == win) _computer = null;
+            _grid?.View.Focus();
+        }, 0.28, VerticalAlignment.Center);
+        _ = win.LoadAsync();
+    }
+
+    private async Task CopyNames()
+    {
+        var rows = State.Selected.Count > 0 ? _list.Where(c => State.Selected.Contains(c.Guid)).ToList() : _list;
+        if (rows.Count > 0) await Guard(() => CopyText(string.Join("\r\n", rows.Select(c => c.Host)), rows.Count));
+    }
+
+    /// <summary>Scan the selected computers, else the open collection / the listed computers, else (All computers) all.</summary>
+    private Task ScanSelection(string kind)
+    {
+        if (State.Selected.Count > 0) return StartJob(kind, [.. State.Selected]);
+        if (State.CurrentFleet is { } f) return StartJob(kind, fleetId: (long)f["id"]!);
+        return State.Node != "all" ? StartJob(kind, [.. _list.Select(c => c.Guid)]) : StartJob(kind);
+    }
+
+    public async Task SetAllowScan(IReadOnlyList<string> ids, bool allow)
+    {
+        await Guard(async () =>
+        {
+            var n = await Task.Run(() => Service.SetAllowScan(ids, allow));
+            Toast(T("allow_done", ("n", n), ("state", T(allow ? "v.enabled" : "v.disabled").ToLower(Culture))));
+            await Reload();
+        });
+        if (_computer is not null) await _computer.LoadAsync();
+    }
+
+    private async Task RemoveComputers(IReadOnlyList<string> ids)
+    {
+        if (ids.Count == 0 || !await Confirm(T("remove_confirm", ("n", ids.Count)))) return;
+        await Guard(async () =>
+        {
+            var n = await Task.Run(() => Service.RemoveComputers(ids));
+            Toast(T("remove_done", ("n", n)));
+            State.Selected.Clear();
+            await Reload();
+        });
+    }
+
+    // ------------------------------------------------------------------ collections and tags
+    private async Task DeleteCollection()
+    {
+        if (State.CurrentFleet is not { } f || !await Confirm(T("coll.confirm_delete", ("name", f.S("name"))))) return;
+        await Guard(async () =>
+        {
+            await Task.Run(() => Service.DeleteFleet(f.S("id")));
+            Toast(T("coll.deleted"));
+            await State.LoadAsync();
+            Go("my");
+        });
+    }
+
+    private Task RemoveFromCollection(JsonObject f, List<string> ids) => Guard(async () =>
+    {
+        await Task.Run(() => Service.ChangeStaticMembers(f.S("id"), remove: ids));
+        Toast(T("coll.removed", ("n", ids.Count)));
+        State.Selected.Clear();
+        await Reload();
+    });
+
+    private void AddToCollectionDialog()
+    {
+        if (NeedSelection()) return;
+        var ids = State.Selected.ToList();
+        var title = T("m.add_to_coll").Replace("…", "", StringComparison.Ordinal);
+        var statics = State.Fleets.Where(f => f.S("kind") == "static").ToList();
+        if (statics.Count == 0)
+        {
+            Dialog(title, Ui.Callout(T("coll.no_static")));
+            return;
+        }
+        var pick = new ComboBox { ItemsSource = statics.Select(f => f.S("name")).ToList(), SelectedIndex = 0 };
+        Layer? layer = null;
+        layer = Dialog(title, Ui.Field($"{T("coll.pick")} · {T("sb.selected", ("n", ids.Count))}", pick),
+        [
+            Ui.Btn(T("d.cancel"), () => layer!.Close()),
+            Ui.Btn(T("d.add"), () => _ = Guard(async () =>
+            {
+                var f = statics[pick.SelectedIndex];
+                await Task.Run(() => Service.ChangeStaticMembers(f.S("id"), add: ids));
+                layer!.Close();
+                Toast(T("coll.added", ("n", ids.Count)));
+                await Reload();
+            }), primary: true),
+        ]);
+    }
+
+    private void TagDialog(bool add)
+    {
+        if (NeedSelection()) return;
+        var ids = State.Selected.ToList();
+        var box = TagBox();
+        Layer? layer = null;
+        void Go() => _ = Guard(async () =>
+        {
+            var tag = (box.Text ?? "").Trim();
+            if (tag.Length == 0) return;
+            await Task.Run(() => Service.Tag(ids, add ? [tag] : null, add ? null : [tag]));
+            layer!.Close();
+            Toast(T("tag.done", ("n", ids.Count)));
+            await Reload();
+        });
+        box.KeyDown += (_, e) => { if (e.Key == Key.Enter && !box.IsDropDownOpen) Go(); };
+        layer = Dialog(T(add ? "tag.add_title" : "tag.remove_title"), Ui.Field($"{T("tag.name")} · {T("sb.selected", ("n", ids.Count))}", box),
+                       [Ui.Btn(T("d.cancel"), () => layer!.Close()), Ui.Btn(T(add ? "d.add" : "d.remove"), Go, primary: true)]);
+        FocusSoon(box);
+    }
+
+    /// <summary>A text field that offers the existing tags.</summary>
+    public AutoCompleteBox TagBox() => new() { ItemsSource = State.Tags.Select(t => t.S("tag")).ToList(), FilterMode = AutoCompleteFilterMode.Contains, MinimumPrefixLength = 0 };
+
+    private void ColumnsDialog()
+    {
+        var shown = (State.Columns ?? ComputerColumns.Default).ToHashSet();
+        var boxes = ComputerColumns.All.Select(c => new CheckBox { Content = T("col." + c.Id), Tag = c.Id, IsChecked = shown.Contains(c.Id), IsEnabled = c.Id != "name" }).ToList();
+        var list = new StackPanel { Margin = new Thickness(8, 4) };
+        list.Children.AddRange(boxes);
+        Layer? layer = null;
+        void Apply(List<string>? cols)
+        {
+            State.Columns = cols;
+            State.Store.Set("cols", cols);
+            layer!.Close();
+            RenderPage();
+        }
+        var pick = Ui.Boxed(new ScrollViewer { Content = list });
+        pick.MaxHeight = 320;
+        layer = Dialog(T("cols.title"), pick,
+        [
+            Ui.Btn(T("cols.reset"), () => Apply(null)), Ui.Btn(T("d.cancel"), () => layer!.Close()),
+            Ui.Btn(T("d.ok"), () => Apply([.. boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Tag!)]), primary: true),
+        ]);
+    }
+
+    // ------------------------------------------------------------------ power
+    public IEnumerable<MenuItem> PowerItems(IReadOnlyList<string> ids) =>
+    [
+        Ui.Item(T("m.power_reboot"), "refresh", () => _ = PowerDialog(ids, "reboot")),
+        Ui.Item(T("m.power_shutdown"), "block", () => _ = PowerDialog(ids, "shutdown")),
+        Ui.Item(T("m.power_wol"), "ping", () => _ = PowerDialog(ids, "wol")),
+    ];
+
+    /// <summary>Confirm and start a power action on exactly the computers the service resolved and the dialog names.</summary>
+    private async Task PowerDialog(IReadOnlyList<string> ids, string action)
+    {
+        if (ids.Count == 0) return;
+        JsonObject? pv = null;
+        await Guard(async () => pv = J.Obj(await Task.Run(() => Service.DeploymentPreview(ids, []))));
+        if (pv is null) return;
+        static List<string> L(JsonNode? n) => [.. (n as JsonArray ?? []).Select(J.Text)];
+        List<string> targets = L(pv["ids"]), names = L(pv["names"]), refused = L(pv["refused"]);
+        if (targets.Count == 0)
+        {
+            Toast(refused.Count > 0 ? T("dp.skipped", ("names", string.Join(", ", refused))) : T("dp.pick_computers"), bad: true);
+            return;
+        }
+        const int max = 40;
+        var wol = action == "wol";
+        var body = Ui.Col(10, new TextBlock { Text = T("pw.confirm." + action, ("n", targets.Count)), TextWrapping = TextWrapping.Wrap },
+            Ui.Boxed(new TextBlock { Text = string.Join(", ", names.Take(max)) + (names.Count > max ? " " + T("dp.more", ("n", names.Count - max)) : ""), TextWrapping = TextWrapping.Wrap }, "Panel2", "BorderSoft", padding: new Thickness(10, 8)));
+        if (refused.Count > 0) body.Children.Add(Ui.Text(T("dp.skipped", ("names", string.Join(", ", refused))), "faint", wrap: TextWrapping.Wrap));
+        var secs = new TextBox { Text = "60", Width = 90 };
+        var text = new TextBox { MaxLength = 512, PlaceholderText = T("ch.power_msg_ph") };
+        if (wol) body.Children.Add(Ui.Text(T("pw.wol_hint"), "faint", wrap: TextWrapping.Wrap));
+        else body.Children.AddRange([Ui.Row(6, Ui.Text(T("ch.delay")), secs, Ui.Text("s")), Ui.Field(T("pw.text"), text)]);
+        Layer? layer = null;
+        layer = Dialog(T("pw.title." + action), body,
+        [
+            Ui.Btn(T("d.cancel"), () => layer!.Close()),
+            Ui.Btn(T("pw.go." + action), () => _ = Guard(async () =>
+            {
+                int? delay = wol ? null : Math.Clamp(int.TryParse(secs.Text, out var s) && s > 0 ? s : 60, 15, 3600);
+                var msg = wol || string.IsNullOrWhiteSpace(text.Text) ? null : text.Text.Trim();
+                var job = await Task.Run(() => Service.SendPower(targets, [], action, delay, msg));
+                layer!.Close();
+                Toast(T("job.power") + "…");
+                await Follow(job.Id);
+            }), primary: true),
+        ]);
+    }
+
+    // ------------------------------------------------------------------ AD import
+    /// <summary>Read-only: pick the OU the import starts from (only LDAP searches are issued).</summary>
+    private async Task AdBrowserDialog()
+    {
+        JsonObject? first = null;
+        await Guard(async () => first = J.Obj(await Task.Run(() => Service.AdOus())));
+        if (first is null) return;
+        var root = first.S("root");
+        var chosen = root;
+        var sel = new TextBlock { TextWrapping = TextWrapping.Wrap }.Cls("mono");
+        var tree = new TreeView { MinHeight = 120 };
+        TreeViewItem Node(string dn, string name, JsonArray? kids = null)
+        {
+            var item = new TreeViewItem { Header = name, Tag = dn };
+            void Fill(JsonArray list)
+            {
+                item.Items.Clear();
+                foreach (var c in J.Rows(list)) item.Items.Add(Node(c.S("dn"), c.S("name")));
+            }
+            if (kids is not null)
+            {
+                Fill(kids);
+                item.IsExpanded = true;
+                return item;
+            }
+            item.Items.Add(new TreeViewItem { Header = "…", IsEnabled = false });       // read when it is opened
+            var loaded = false;
+            item.PropertyChanged += (_, e) =>
+            {
+                if (e.Property != TreeViewItem.IsExpandedProperty || !item.IsExpanded || loaded) return;
+                loaded = true;
+                _ = Load();
+            };
+            async Task Load()
+            {
+                if (await Guard(async () => Fill(J.Obj(await Task.Run(() => Service.AdOus(dn)))["children"] as JsonArray ?? []))) return;
+                loaded = false;
+                item.IsExpanded = false;
+            }
+            return item;
+        }
+        tree.SelectionChanged += (_, _) =>
+        {
+            if (tree.SelectedItem is not TreeViewItem { Tag: string dn }) return;
+            chosen = dn;
+            sel.Text = dn == root ? T("ad.whole") : dn;
+        };
+        var domain = string.Join('.', root.Split(',').Where(p => p.Trim().StartsWith("DC=", StringComparison.OrdinalIgnoreCase)).Select(p => p.Split('=', 2)[1]));
+        var top = Node(root, domain.Length > 0 ? domain : root, first["children"] as JsonArray ?? []);
+        tree.Items.Add(top);
+        tree.SelectedItem = top;
+        var box = Ui.Boxed(tree);
+        box.Height = 340;
+        Layer? layer = null;
+        layer = Dialog(T("ad.title"), Ui.Col(8, Ui.Callout(T("ad.hint")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
+        [
+            Ui.Btn(T("d.cancel"), () => layer!.Close()),
+            Ui.Btn(T("ad.import"), () =>
+            {
+                layer!.Close();
+                _ = StartJob("ad-sync", baseDn: chosen == root ? null : chosen);
+            }, primary: true),
+        ]);
+    }
+
+    // ------------------------------------------------------------------ settings, about, shortcuts
+    private Control OpenSettings()
+    {
+        _settings = new SettingsPage(this);
+        _settingsNav.Content = _settings.Nav;
+        return Page(Ui.PageHead("settings", T("tree.settings"), "", _settings.Actions), _settings.View);
+    }
+
+    public Task RestoreComputers() => Guard(async () =>
+    {
+        Toast(T("restore_done", ("n", await Task.Run(Service.RestoreComputers))));
+        await Reload();
+    });
+
+    public void AboutDialog()
+    {
+        const string site = "https://tidecrestlabs.com/";
+        var link = Ui.Text("TidecrestLabs").Res(TextBlock.ForegroundProperty, "Link").Clickable(() => OpenUrl(site));
+        link.Background = Brushes.Transparent;
+        link.Cursor = new Cursor(StandardCursorType.Hand);
+        var text = Ui.Col(6, Ui.Text("ADmiral " + Diag.Version, size: 18), Ui.Text(T("about.text"), "muted", wrap: TextWrapping.Wrap));
+        if (Service.IsDemo) text.Children.Add(Ui.Text(T("sb.demo"), "faint"));
+        text.Children.Add(Ui.Row(4, Ui.Text(T("about.author")), link));
+        Dialog(T("m.about"), new DockPanel { Children = { new SvgView(Svg.File("logo.svg"), 96) { Margin = new Thickness(0, 0, 14, 0) }.Docked(Dock.Left), text } });
+    }
+
+    public void ShortcutsDialog()
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 24, RowSpacing = 8 };
+        foreach (var line in T("keys.list").Split('|'))
+        {
+            var p = line.Split(" – ", 2);
+            var key = Ui.Text(p[0]);
+            key.FontWeight = FontWeight.Bold;
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            grid.Children.AddRange([key.At(grid.RowDefinitions.Count - 1), Ui.Text(p.Length > 1 ? p[1] : "").At(grid.RowDefinitions.Count - 1, 1)]);
+        }
+        Dialog(T("keys.title"), grid);
+    }
+
+    // ------------------------------------------------------------------ support, program update
+    private void SupportDialog()
+    {
+        var body = Ui.Col(12, new SvgView(Svg.File("kofi.svg"), 120) { HorizontalAlignment = HorizontalAlignment.Center },
+                          new TextBlock { Text = T("sup.text"), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
+        Layer? layer = null;
+        layer = Dialog(T("sup.title"), body,
+        [
+            Ui.Btn(T("d.close"), () => layer!.Close()),
+            Ui.Btn(T("sup.btn"), () =>
+            {
+                OpenUrl(KofiUrl);
+                layer!.Close();
+            }, primary: true),
+        ]);
+    }
+
+    /// <summary>Only ADmiral's own https links (the allow-list of the WebView2 window) reach the browser.</summary>
+    public void OpenUrl(string url) => _ = Guard(async () =>
+    {
+        if (!DesktopLogic.IsAllowedExternalUrl(url, out var safe)) throw new ArgumentException("this link is not allowed");
+        await Launcher.LaunchUriAsync(safe!);
+    });
+
+    /// <summary>Once per start: when the background check finds a newer version, offer it with its release notes.</summary>
+    private async Task UpdatePromptAsync()
+    {
+        for (var i = 0; i < 60 && !_closed.IsCancellationRequested; i++)              // at most ~3 minutes (a slow proxy)
+        {
+            JsonObject u;
+            try { u = J.Obj(await Task.Run(Service.AppUpdateState)); }
+            catch (Exception exc) when (exc is not OutOfMemoryException) { return; }
+            if (!u.Truthy("enabled")) return;
+            if (u.Truthy("fresh"))
+            {
+                if (u.Truthy("available") && !u.Truthy("error")) UpdateDialog(u);
+                return;
+            }
+            await Task.Delay(3000);
+        }
+    }
+
+    private void UpdateDialog(JsonObject u)
+    {
+        var can = u.Truthy("can_install");
+        var notes = u.S("notes").Trim();
+        var box = Ui.Boxed(new ScrollViewer { Content = new TextBlock { Text = notes.Length > 0 ? notes : T("au.no_notes"), TextWrapping = TextWrapping.Wrap }, Padding = new Thickness(10, 8) }, "Panel2");
+        box.MaxHeight = 320;
+        Layer? layer = null;
+        var later = Ui.Btn(T("au.later"), () => layer!.Close());
+        var buttons = new List<Control> { later };
+        if (can)
+        {
+            Button? install = null;
+            install = Ui.Btn(T("s.au_install", ("v", u.S("latest"))), () => _ = Guard(async () =>
+            {
+                install!.IsEnabled = later.IsEnabled = false;
+                install.Content = T("s.au_downloading");
+                try
+                {
+                    var r = J.Obj(await Task.Run(() => Service.AppUpdateInstall()));
+                    Toast(T("s.au_installing", ("v", r.S("version"))));
+                }
+                finally
+                {
+                    layer!.Close();
+                }
+            }), primary: true);
+            buttons.Add(install);
+        }
+        layer = Dialog(T("au.title"), Ui.Col(6, new TextBlock { Text = T("au.text", ("v", u.S("latest")), ("cur", u.S("current"))), TextWrapping = TextWrapping.Wrap },
+            Ui.Text(T("au.changes"), "fsec"), box, Ui.Text(T(can ? "au.restart" : "s.au_cannot"), "faint", wrap: TextWrapping.Wrap)), [.. buttons], 560);
+        FocusSoon(later);                 // installing restarts the program: always the explicit button
+    }
+}

@@ -15,8 +15,6 @@ namespace ADmiral.Web;
 // The routes of web.py, one by one (same paths, methods, request and response shapes).
 public static partial class WebApp
 {
-    private static readonly string[] JobKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "scan", "collect", "full"];
-    private static readonly string[] NonScanKinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "deploy", "wuinstall", "message", "power"];
     private static readonly string[] ServiceActions = ["install", "enable", "disable", "delete"];
     private static readonly string[] FleetKinds = ["static", "dynamic"];
     private static readonly string[] PrinterFields =
@@ -209,33 +207,10 @@ public static partial class WebApp
         app.MapGet("/api/jobs/{id:int}", (int id) => J(a.Jobs.Get(id) ?? throw new ApiErrorException(404, "Job not found")));
         app.MapPost("/api/jobs/{kind}", async (HttpContext ctx, string kind) =>
         {
-            if (!JobKinds.Contains(kind))
-                throw new RequestValidationException("literal_error", ["path", "kind"], "Input should be " + string.Join(", ", JobKinds.Select(k => $"'{k}'")));
+            if (!ServiceJobs.Kinds.Contains(kind))
+                throw new RequestValidationException("literal_error", ["path", "kind"], "Input should be " + string.Join(", ", ServiceJobs.Kinds.Select(k => $"'{k}'")));
             var b = await JsonBody.ReadOptionalAsync(ctx);
-            var fleetId = b?.OptLong("fleet_id");
-            var ids = b?.OptStrList("ids") is { Count: > 0 } l ? l : null;
-            var baseDn = b?.OptStr("base_dn");
-            if (fleetId is { } f && f != 0) a.GetFleet(f);          // 404 early
-            if (ids is not null) a.Store.ResolveNames(ids);         // 400 early
-            Func<Progress, object?> fn = kind switch
-            {
-                "ad-sync" => p => a.SyncAd(p, baseDn),
-                "sync" => p => a.Sync.Run(p),
-                "ad-users" => p => a.SyncAdUsers(p, baseDn),
-                "vulns" => p => a.RefreshVulns(p),
-                "choco" => p => a.ChocoCheck(p, b?.OptStr("package_id")),
-                "updates" => p => a.RefreshUpdates(p),
-                "scan" => p => a.Scan(fleetId, p, ids),
-                "collect" => p => a.Collect(fleetId, p, ids),
-                _ => p => a.FullScan(fleetId, p, ids),
-            };
-            if (kind is "scan" or "collect" or "full")
-            {
-                // one scanning job at a time, whatever its kind
-                var busy = a.Jobs.List().FirstOrDefault(j => j.Status == "running" && !NonScanKinds.Contains(j.Kind));
-                if (busy is not null) throw new JobBusy(I18n.T("err.job_busy", ("kind", busy.Kind)));
-            }
-            return J(a.Jobs.Start(kind, kind, fn), 202);
+            return J(ServiceJobs.Start(a, kind, b?.OptLong("fleet_id"), b?.OptStrList("ids"), b?.OptStr("base_dn"), b?.OptStr("package_id")), 202);
         });
 
         app.MapGet("/api/offline/script", () => J(Obj(("filename", Offline.ScriptName), ("content", Offline.RenderScript()))));
