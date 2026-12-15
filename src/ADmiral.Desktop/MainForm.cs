@@ -10,8 +10,7 @@ namespace ADmiral.Desktop;
 
 /// <summary>The ADmiral window: the local UI in Edge WebView2.
 /// <list type="bullet">
-/// <item>The profile (history, storage) is per Windows user: %LOCALAPPDATA%\ADmiral\webview; when the Edge process
-/// cannot use it, a per-user folder in the data folder, then the temp folder (<see cref="DesktopLogic.WebViewDirCandidates"/>).</item>
+/// <item>The profile (history, storage) is per Windows user: %LOCALAPPDATA%\ADmiral\webview.</item>
 /// <item>Navigation is restricted to the local API origin; ADmiral's own links (OPEN_URL_HOSTS, the GitHub repository)
 /// open in the default browser, everything else is refused. No new windows.</item>
 /// <item>The page reaches the host only through <c>window.pywebview.api.*</c> (postMessage, checked origin).</item>
@@ -22,10 +21,10 @@ internal sealed class MainForm : Form, IDesktopShell
     private readonly AdmiralService _service;
     private readonly Uri _origin;
     private readonly string _token;
-    private readonly IReadOnlyList<string> _webviewDirs;
+    private readonly string _webviewDir;
     private readonly bool _debug;
     private readonly bool _uiTest;
-    private WebView2 _web;                          // replaced when a profile folder fails and the next one is tried
+    private readonly WebView2 _web;
     private readonly DesktopBridge _bridge;
     private readonly string _home;
     private bool _forceClose;
@@ -36,13 +35,13 @@ internal sealed class MainForm : Form, IDesktopShell
     /// <summary>The process exit code once the window closed (ui-test result, start-up failure).</summary>
     public int ExitCode { get; private set; }
 
-    public MainForm(AdmiralService service, Uri origin, string token, string home, IReadOnlyList<string> webviewDirs, bool debug, bool uiTest)
+    public MainForm(AdmiralService service, Uri origin, string token, string home, string webviewDir, bool debug, bool uiTest)
     {
         _service = service;
         _origin = new Uri(origin.GetLeftPart(UriPartial.Authority));
         _token = token;
         _home = home;
-        _webviewDirs = webviewDirs.Count > 0 ? webviewDirs : throw new ArgumentException("no WebView2 folder", nameof(webviewDirs));
+        _webviewDir = webviewDir;
         _debug = debug;
         _uiTest = uiTest;
         _bridge = new DesktopBridge(this, home, service.RemoteAssist, eventViewer: service.EventViewer,
@@ -78,7 +77,11 @@ internal sealed class MainForm : Form, IDesktopShell
     {
         try
         {
-            var core = await StartWebViewAsync().ConfigureAwait(true);
+            Directory.CreateDirectory(_webviewDir);
+            var options = new CoreWebView2EnvironmentOptions { AllowSingleSignOnUsingOSPrimaryAccount = false };
+            var env = await CoreWebView2Environment.CreateAsync(null, _webviewDir, options).ConfigureAwait(true);
+            await _web.EnsureCoreWebView2Async(env).ConfigureAwait(true);
+            var core = _web.CoreWebView2;
             var s = core.Settings;
             s.AreDevToolsEnabled = _debug;
             s.AreDefaultContextMenusEnabled = _debug;
@@ -103,102 +106,11 @@ internal sealed class MainForm : Form, IDesktopShell
         catch (Exception exc) when (exc is not OutOfMemoryException)
         {
             Log.Logger.LogError(exc, "Fatal: the window could not start: {Message}", exc.Message);
-            Shell.MessageBox(DesktopLogic.AppName, DesktopLogic.StartupFailureText(exc, _home, _webviewDirs));
+            Shell.MessageBox(DesktopLogic.AppName, DesktopLogic.StartupFailureText(exc, _home));
             ExitCode = 1;
             _forceClose = true;
             Close();
         }
-    }
-
-    /// <summary>Starts WebView2 in the first profile folder that works. A folder this process cannot write is skipped;
-    /// when Edge itself fails in a folder (E_UNEXPECTED / "cannot read and write its data directory": an elevated start
-    /// under another account, a leftover msedgewebview2.exe, antivirus ...) the control is rebuilt and the next folder
-    /// is tried. Throws the last failure when none works; a missing runtime is not retried.</summary>
-    private async Task<CoreWebView2> StartWebViewAsync()
-    {
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? last = null;
-        for (var i = 0; i < _webviewDirs.Count; i++)
-        {
-            var dir = _webviewDirs[i];
-            if (i > 0 && dir.StartsWith(_home, StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    Directory.CreateDirectory(dir);
-                    WinSec.HardenDir(dir);               // the shared data folder: this user, SYSTEM, Administrators only
-                }
-                catch (Exception exc) when (exc is IOException or UnauthorizedAccessException) { }
-            }
-            if (DesktopLogic.WebViewDirProblem(dir) is { } problem)
-            {
-                Log.Logger.LogWarning("WebView2 profile folder not usable, trying the next one: {Problem}", problem);
-                last ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(new IOException(problem));
-                continue;
-            }
-            try
-            {
-                var options = new CoreWebView2EnvironmentOptions { AllowSingleSignOnUsingOSPrimaryAccount = false };
-                var env = await CoreWebView2Environment.CreateAsync(null, dir, options).ConfigureAwait(true);
-                await _web.EnsureCoreWebView2Async(env).ConfigureAwait(true);
-                if (i > 0) Log.Logger.LogWarning("WebView2 runs with the fallback profile folder {Dir}", dir);
-                return _web.CoreWebView2;
-            }
-            catch (WebView2RuntimeNotFoundException)
-            {
-                throw;
-            }
-            catch (Exception exc) when (exc is System.Runtime.InteropServices.COMException or UnauthorizedAccessException
-                                            or IOException or InvalidOperationException or ArgumentException)
-            {
-                Log.Logger.LogWarning("WebView2 could not start with the profile folder {Dir}: {Error} (HRESULT 0x{HResult:X8})",
-                                      dir, exc.Message, exc.HResult);
-                LogWebViewDiagnostics(dir);
-                last = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exc);
-                ReplaceWebView();
-            }
-        }
-        last!.Throw();
-        throw new InvalidOperationException("unreachable");
-    }
-
-    /// <summary>What the log needs to tell why Edge could not use <paramref name="dir"/>: the account and its elevation,
-    /// where %LOCALAPPDATA% points (the environment and the account's known folder), the WebView2 version, the folder's
-    /// owner and write access, and the msedgewebview2.exe processes still running (left over from an earlier start).</summary>
-    private static void LogWebViewDiagnostics(string dir)
-    {
-        try
-        {
-            using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
-            var elevated = new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-            string version;
-            try { version = CoreWebView2Environment.GetAvailableBrowserVersionString(); }
-            catch (Exception exc) when (exc is not OutOfMemoryException) { version = "unknown: " + exc.Message; }
-            var procs = System.Diagnostics.Process.GetProcessesByName("msedgewebview2");
-            var sessions = string.Join(",", procs.Select(p => p.SessionId).Distinct());
-            foreach (var p in procs) p.Dispose();
-            Log.Logger.LogWarning(
-                "WebView2 diagnostics: account {User} ({Sid}), elevated {Elevated}, session {Session}; LOCALAPPDATA env {EnvLocal}, "
-                + "known folder {KnownLocal}; WebView2 runtime {Version}; msedgewebview2.exe running: {Count} (sessions {Sessions}); {Folder}",
-                id.Name, id.User?.Value, elevated, System.Diagnostics.Process.GetCurrentProcess().SessionId,
-                Environment.GetEnvironmentVariable("LOCALAPPDATA"),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                version, procs.Length, sessions, DesktopLogic.WebViewDirReport(dir, WinSec.Owner));
-        }
-        catch (Exception exc) when (exc is not OutOfMemoryException)
-        {
-            Log.Logger.LogWarning("WebView2 diagnostics failed: {Error}", exc.Message);
-        }
-    }
-
-    /// <summary>A WebView2 control whose start failed cannot be started again with another environment: a fresh one.</summary>
-    private void ReplaceWebView()
-    {
-        var old = _web;
-        _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = old.DefaultBackgroundColor };
-        Controls.Remove(old);
-        Controls.Add(_web);
-        try { old.Dispose(); }
-        catch (Exception exc) when (exc is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
 
     // ------------------------------------------------------------------ title bar follows the theme

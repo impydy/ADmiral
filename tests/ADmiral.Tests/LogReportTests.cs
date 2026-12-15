@@ -22,39 +22,6 @@ public class LogReportTests
         ["contoso", "jdoe", "dc01", "pc-042", "fs01", "kovacs.bela", "anna.nagy", "Nagy Anna", "Budapest", "Staff", "laptop-7", "svc-admiral", "Hunter22"];
 
     [Fact]
-    public void AnonymizerLinksAnAccountItsProfileFolderAndItsSid()
-    {
-        const string text = """
-            WebView2 diagnostics: account POLICE\kmib.adm.kovacs (S-1-5-21-1111111111-2222222222-3333333333-104455), elevated True;
-            LOCALAPPDATA env C:\Users\kmib.adm.kovacs.POLICE\AppData\Local, known folder C:\Users\kmib.adm.kovacs.POLICE.001\AppData\Local;
-            C:\Users\jdoe.POLICE\x: owner BUILTIN\Administrators (S-1-5-32-544); owner NT AUTHORITY\SYSTEM (S-1-5-18);
-            C:\Users\kmib.kovacs.000\y: owner POLICE\kmib.kovacs (S-1-5-21-1111111111-2222222222-3333333333-500);
-            later: POLICE\kmib.adm.kovacs again, sid S-1-5-21-1111111111-2222222222-3333333333-104455, local S-1-5-21-4-5-6-1001
-            """;
-        var a = new Anonymizer();
-        a.Discover(text);
-        a.AddUser("jdoe");
-        var output = a.Apply(text);
-        Assert.Empty(LogReport.NamesIn(output, ["kmib", "kovacs", "police", "jdoe", "1111111111", "104455"]));
-        var user = a.MakeToken("USER", "kmib.adm.kovacs");
-        var dom = a.MakeToken("DOMAIN", "police");
-        // the account and its profile folders (.DOMAIN, .DOMAIN.001) share one token
-        Assert.Equal(4, Regex.Count(output, Regex.Escape(user)));
-        Assert.Contains($@"C:\Users\{user}.{dom}\AppData", output);
-        Assert.Contains($@"C:\Users\{user}.{dom}.001\AppData", output);
-        Assert.Contains($@"C:\Users\{a.MakeToken("USER", "jdoe")}.{dom}\x", output);
-        Assert.Contains($@"C:\Users\{a.MakeToken("USER", "kmib.kovacs")}.000\y", output);
-        // the same SID, the same text; the same domain, the same DOMSID; well-known RIDs and SIDs stay readable
-        var domSid = a.MakeToken("DOMSID", "1111111111-2222222222-3333333333");
-        var sid = $"S-1-5-21-{domSid}-{a.MakeToken("RID", "1111111111-2222222222-3333333333-104455")}";
-        Assert.Equal(2, Regex.Count(output, Regex.Escape(sid)));
-        Assert.Contains($"S-1-5-21-{domSid}-500", output);
-        Assert.DoesNotContain(domSid, output[output.IndexOf("local S-1", StringComparison.Ordinal)..]);   // another domain
-        foreach (var keep in new[] { @"BUILTIN\Administrators (S-1-5-32-544)", @"NT AUTHORITY\SYSTEM (S-1-5-18)" })
-            Assert.Contains(keep, output);
-    }
-
-    [Fact]
     public void AnonymizerHidesHostsUsersDomainsAndKeepsCodeNames()
     {
         var a = new Anonymizer();

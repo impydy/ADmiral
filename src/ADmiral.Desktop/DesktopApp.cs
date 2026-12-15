@@ -84,7 +84,7 @@ internal static class DesktopApp
             var origin = WebApp.BoundAddress(web);
             Log.Logger.LogInformation("Internal API on {Origin}", origin.GetLeftPart(UriPartial.Authority));
 
-            using var form = new MainForm(service, origin, token, home, DesktopLogic.WebViewDirCandidates(home, env, WinSec.CurrentUserSid()),
+            using var form = new MainForm(service, origin, token, home, DesktopLogic.WebViewDir(home, env),
                                           debug: IsDebugBuild || args.Debug || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ADMIRAL_DEBUG")),
                                           uiTest: args.UiTest);
             // the update installer closes ADmiral too; leave the window cleanly first
