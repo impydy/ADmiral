@@ -44,6 +44,26 @@ public class LogicTests
     }
 
     [Fact]
+    public void ACsvFieldCannotBecomeAFormula()
+    {
+        Assert.Equal("\"'=1+1\"", Report.CsvField("=1+1"));
+        Assert.Equal("\"'@x\"", Report.CsvField("@x"));
+        Assert.Equal("\"a \"\"b\"\"; c\"", Report.CsvField("a \"b\"; c"));
+        Assert.Equal("\"\"", Report.CsvField(""));
+        Assert.Equal("Új_gép__1", Report.FileStem("Új gép/*1"));
+    }
+
+    [Theory]
+    [InlineData("10.0.9", "10.0.10", -1)]
+    [InlineData("v1.2-beta", "1.2.0", 0)]
+    [InlineData("10.0.22631.5", "10.0.22631", 1)]
+    public void VersionsAreComparedPartByPart(string a, string b, int expected) =>
+        Assert.Equal(expected, Report.CompareVersions(Report.VersionParts(a)!, Report.VersionParts(b)!));
+
+    [Fact]
+    public void AValueWithoutANumberIsNoVersion() => Assert.Null(Report.VersionParts("beta"));
+
+    [Fact]
     public void WindowStateSurvivesARestartAndABrokenFile()
     {
         var path = Path.Combine(Directory.CreateTempSubdirectory("admiral-ui-").FullName, "ui.json");

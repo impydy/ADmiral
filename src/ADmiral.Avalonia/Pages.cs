@@ -146,9 +146,9 @@ internal sealed partial class MainWindow
         _pageFilter.Text = State.Filter;
         var buttons = new List<Control> { Ui.Btn(T("page.scan"), () => _ = ScanSelection("full"), "scan") };
         if (fleet is not null)
-            buttons.AddRange([Ui.Btn(T("page.edit"), Todo, "edit"), Ui.Btn(T("page.export"), Todo, "export"), Ui.Btn(T("page.group"), Todo, "group")]);
+            buttons.AddRange([Ui.Btn(T("page.edit"), EditCollection, "edit"), Ui.Btn(T("page.export"), ExportDialog, "export"), Ui.Btn(T("page.group"), GroupCompareDialog, "group")]);
         else
-            buttons.AddRange([Ui.Btn(T("page.view_details"), OpenSelected, "details"), Ui.Btn(T("page.export"), Todo, "export")]);
+            buttons.AddRange([Ui.Btn(T("page.view_details"), OpenSelected, "details"), Ui.Btn(T("page.export"), ExportDialog, "export")]);
         buttons.Add(_pageFilter);
 
         var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
@@ -289,7 +289,7 @@ internal sealed partial class MainWindow
     private DockPanel CollectionsPage(TreeNode node)
     {
         JsonObject? FleetOf(TreeNode n) => n.Id.StartsWith("f:", StringComparison.Ordinal) ? State.Fleets.FirstOrDefault(f => "f:" + f.S("id") == n.Id) : null;
-        var buttons = node.Id is "my" or "lib" ? [Ui.Btn(T("m.new_coll").Replace("…", "", StringComparison.Ordinal), Todo, "coll_dyn")] : Array.Empty<Control>();
+        var buttons = node.Id is "my" or "lib" ? [Ui.Btn(T("m.new_coll").Replace("…", "", StringComparison.Ordinal), NewCollection, "coll_dyn")] : Array.Empty<Control>();
         var count = T("sb.count", ("n", "")).Trim();
         var table = new Table<TreeNode>(
         [

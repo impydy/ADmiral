@@ -189,9 +189,12 @@ internal sealed partial class MainWindow : Window
         return file.TryGetLocalPath() ?? file.Name;
     }
 
-    public async Task SaveText(string name, string text)
+    /// <summary>False: cancelled.</summary>
+    public async Task<bool> SaveText(string name, string text)
     {
-        if (await SaveFile(name, new System.Text.UTF8Encoding(false).GetBytes(text)) is { } path) Toast(T("exp.saved", ("path", path)));
+        if (await SaveFile(name, new System.Text.UTF8Encoding(false).GetBytes(text)) is not { } path) return false;
+        Toast(T("exp.saved", ("path", path)));
+        return true;
     }
 
     public Task OpenFolder(string path)
@@ -374,10 +377,10 @@ internal sealed partial class MainWindow : Window
         Add("adsync", "sync", "tb.ad_sync", b => _ = AdBrowserDialog());
         bar.Children.Add(Ui.ToolSep());
         Add("library", "library", "tb.library", _ => Go("lib"));
-        Add("new-coll", "dyn", "tb.new_coll", _ => Todo());
+        Add("new-coll", "dyn", "tb.new_coll", _ => NewCollection());
         bar.Children.Add(Ui.ToolSep());
-        Add("export", "export", "tb.export", _ => Todo());
-        Add("group", "group", "tb.group", _ => Todo());
+        Add("export", "export", "tb.export", _ => ExportDialog());
+        Add("group", "group", "tb.group", _ => GroupCompareDialog());
         bar.Children.Add(Ui.ToolSep());
         Add("details", "details", "tb.details", _ => OpenSelected());
         Add("columns", "columns", "m.columns", _ => ColumnsDialog());

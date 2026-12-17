@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -217,6 +218,108 @@ public sealed class WindowTests : IDisposable
             Assert.Contains("sel", item.Classes);
             Shot(w, "settings-" + g);
         }
+    });
+
+    private static T Visible<T>(MainWindow w, Func<T, bool>? match = null) where T : Control => w.GetVisualDescendants().OfType<T>().First(c => c.IsEffectivelyVisible && (match is null || match(c)));
+
+    [Fact]
+    public Task ADynamicCollectionIsCreatedWithItsRules() => Run(async w =>
+    {
+        w.Go("all");
+        await Settle();
+        await Click(w, "tb.new_coll");
+        Tagged<TextBox>(w, "coll.name").Text = "SQL gépek";
+        var value = w.GetVisualDescendants().OfType<AutoCompleteBox>().Single();
+        value.Text = "nincs ilyen";
+        await Settle(700);
+        value.Text = "Servers";
+        await Settle(900);
+        Shot(w, "coll-dynamic");
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && string.Concat(t.Inlines?.OfType<global::Avalonia.Controls.Documents.Run>().Select(r => r.Text) ?? []).Contains("online", StringComparison.Ordinal));
+        await Click(w, "d.create");
+        await Settle(600);
+        var f = _service.Fleets().Single(x => (string)x["name"]! == "SQL gépek");
+        Assert.Equal("dynamic", f["kind"]);
+        Assert.Equal("f:" + f["id"], w.State.Node);
+        Assert.Equal((int)f["count"]!, Grid(w).ItemsSource.Cast<object>().Count());
+        Assert.All(Grid(w).ItemsSource.Cast<Comp>(), c => Assert.Contains("Servers", c.Ou, StringComparison.Ordinal));
+    });
+
+    [Fact]
+    public Task EditingAStaticCollectionChangesItsMembers() => Run(async w =>
+    {
+        w.Go("f:1");
+        await Settle();
+        await Click(w, "page.edit");
+        Shot(w, "coll-static");
+        var lists = w.GetVisualDescendants().OfType<ListBox>().Where(l => l.IsEffectivelyVisible && l.SelectionMode.HasFlag(SelectionMode.Multiple)).ToList();
+        lists[1].SelectedItems!.Add(lists[1].Items[0]!);
+        w.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "‹ " + Strings.T("dl.remove"))).RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(global::Avalonia.Controls.Button.ClickEvent));
+        await Settle();
+        await Click(w, "d.save");
+        await Settle(500);
+        Assert.Equal(4, (int)_service.Fleets().Single()["count"]!);
+        Assert.Equal("Pilot gépek", _service.Fleets().Single()["name"]);
+    });
+
+    [Fact]
+    public Task AnUntouchedEditorChangesNothing() => Run(async w =>
+    {
+        var rules = new System.Text.Json.Nodes.JsonObject { ["match"] = "any", ["conditions"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"field":"online","op":"is","value":false},{"field":"memory_gb","op":"gte","value":8},{"field":"model","op":"not_empty"}]""") };
+        var id = (long)_service.CreateFleet("Vegyes", "dynamic", "leírás", rules, "CN=x,DC=contoso,DC=local")["id"]!;
+        string Json() => System.Text.Json.JsonSerializer.Serialize(_service.GetFleet(id).Where(kv => kv.Key != "updated").ToDictionary());
+        var before = Json();
+        await w.Reload();
+        w.Go("f:" + id);
+        await Settle();
+        await Click(w, "page.edit");
+        Shot(w, "coll-edit");
+        await Click(w, "d.save");
+        await Settle(500);
+        Assert.Equal(before, Json());
+    });
+
+    [Fact]
+    public Task TheExportDialogBuildsTheReport() => Run(async w =>
+    {
+        w.Go("f:1");
+        await Settle();
+        await Click(w, "page.export");
+        Shot(w, "export");
+        Visible<Button>(w, b => b.Classes.Contains("tab") && (string)b.Tag! == "filter").RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(global::Avalonia.Controls.Button.ClickEvent));
+        await Settle();
+        await Click(w, "coll.add_cond");
+        var name = w.State.List()[0].Name;
+        Visible<AutoCompleteBox>(w).Text = name;
+        await Settle();
+        Shot(w, "export-filter");
+        await Click(w, "d.copy");
+        var text = await w.Clipboard!.TryGetTextAsync();
+        var lines = text!.TrimEnd().Split("\r\n");
+        Assert.Equal(2, lines.Length);
+        Assert.StartsWith($"\"{name}\";", lines[1], StringComparison.Ordinal);
+
+        await Click(w, "rp.new_coll");                                           // a static collection of exactly these computers
+        await Click(w, "d.create");
+        await Settle(500);
+        Assert.Equal(1, (int)_service.Fleets().Single(f => ((string)f["name"]!).StartsWith("Pilot gépek –", StringComparison.Ordinal))["count"]!);
+    });
+
+    [Fact]
+    public Task TheGroupComparisonListsTheDifferences() => Run(async w =>
+    {
+        w.Go("f:1");
+        await Settle();
+        await Click(w, "page.group");
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == Strings.T("gs.no_group"));
+        w.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+        _service.UpdateFleet(1, adGroupDn: Demo.Groups[0]);
+        await w.Reload();
+        await Click(w, "page.group");
+        await Settle(500);
+        Shot(w, "group");
+        var r = _service.GroupCompare("1");
+        Assert.True(Shows(w, Strings.T("gs.missing", ("n", ((System.Collections.ICollection)r["missing"]!).Count))));
     });
 
     [Fact]

@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using ADmiral.Core;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -12,7 +14,10 @@ using static ADmiral.Ui.Strings;
 namespace ADmiral.Ui;
 
 /// <summary>Something shown above the window (a dialog, the computer window) until it is closed.</summary>
-internal sealed record Layer(Control View, Action Close);
+internal sealed record Layer(Panel View, Action Close)
+{
+    public Control Box => View.Children[0];
+}
 
 // Dialogs and the actions on the selected computers.
 internal sealed partial class MainWindow
@@ -39,8 +44,9 @@ internal sealed partial class MainWindow
         return layer;
     }
 
-    /// <summary>A dialog: title bar with ✕, the content, and the buttons (right-aligned).</summary>
-    public Layer Dialog(string title, Control body, Control[]? buttons = null, double width = 720, Action? onClose = null)
+    /// <summary>A dialog: title bar with ✕, the content, and the buttons (right-aligned; <paramref name="left"/> at the left).
+    /// <paramref name="big"/>: as tall as the window allows, the content fills it, and its corner can be dragged.</summary>
+    public Layer Dialog(string title, Control body, Control[]? buttons = null, double width = 720, Action? onClose = null, Control[]? left = null, bool big = false)
     {
         Layer? layer = null;
         var x = new Button { Content = "✕" }.Cls("x");
@@ -49,20 +55,47 @@ internal sealed partial class MainWindow
         var head = Ui.Boxed(new DockPanel { Children = { x.Docked(Dock.Right), Ui.Text(title) } }, "Bar", "BorderSoft", new Thickness(0, 0, 0, 1), new Thickness(12, 6, 4, 6));
         var foot = Ui.Row(8, buttons ?? [Ui.Btn(T("d.close"), () => layer!.Close())]);
         foot.HorizontalAlignment = HorizontalAlignment.Right;
+        var footer = new Panel { Children = { foot } };
+        if (left is not null) footer.Children.Add(Ui.Row(8, left));
+        if (big) body.Margin = new Thickness(14);
         var box = Ui.Boxed(new DockPanel
         {
             Children =
             {
-                head.Docked(Dock.Top), Ui.Boxed(foot, "Win", "BorderSoft", new Thickness(0, 1, 0, 0), new Thickness(14, 10)).Docked(Dock.Bottom),
-                new ScrollViewer { Content = body, Padding = new Thickness(14) },
+                head.Docked(Dock.Top), Ui.Boxed(footer, "Win", "BorderSoft", new Thickness(0, 1, 0, 0), new Thickness(14, 10)).Docked(Dock.Bottom),
+                big ? body : new ScrollViewer { Content = body, Padding = new Thickness(14) },
             },
         }, "Win", "Accent");
         box.Width = Math.Min(width, Math.Max(300, Bounds.Width - 32));
         box.MaxHeight = Math.Max(300, Bounds.Height * 0.84);
         box.Margin = new Thickness(0, Bounds.Height * 0.07, 0, 0);
+        if (big) Resizable(box);
         box.BoxShadow = BoxShadows.Parse("0 10 40 0 #59000000");
         layer = Push(box, onClose, 0.3, VerticalAlignment.Top);
         return layer;
+    }
+
+    private void Resizable(Border box)
+    {
+        box.Height = box.MaxHeight;
+        box.MaxHeight = Math.Max(300, Bounds.Height * 0.93 - 8);
+        var grip = new Thumb
+        {
+            Width = 14, Height = 14, Cursor = new Cursor(StandardCursorType.BottomRightCorner), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Template = new FuncControlTemplate<Thumb>((_, _) => new Border
+            {
+                Background = Brushes.Transparent, Child = new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M12,4 L4,12 M12,8 L8,12"), StrokeThickness = 1 }.Res(Avalonia.Controls.Shapes.Shape.StrokeProperty, "Muted"),
+            }),
+        };
+        grip.DragDelta += (_, e) =>
+        {
+            // the box is centred: it grows on both sides, so the corner follows the pointer at twice the movement
+            box.Width = Math.Clamp(box.Width + 2 * e.Vector.X, 520, Math.Max(520, Bounds.Width - 16));
+            box.Height = Math.Clamp(box.Height + e.Vector.Y, 360, Math.Max(360, box.MaxHeight));
+        };
+        var content = box.Child!;
+        box.Child = null;
+        box.Child = new Panel { Children = { content, grip } };
     }
 
     private static void FocusSoon(Control c) => Dispatcher.UIThread.Post(() => c.Focus(), DispatcherPriority.Loaded);
@@ -178,7 +211,12 @@ internal sealed partial class MainWindow
         var statics = State.Fleets.Where(f => f.S("kind") == "static").ToList();
         if (statics.Count == 0)
         {
-            Dialog(title, Ui.Callout(T("coll.no_static")));
+            Layer? none = null;
+            none = Dialog(title, Ui.Callout(T("coll.no_static")),
+            [
+                Ui.Btn(T("d.cancel"), () => none!.Close()),
+                Ui.Btn(T("m.new_coll").Replace("…", "", StringComparison.Ordinal), () => { none!.Close(); FleetEditor(null, "static", ids); }, primary: true),
+            ]);
             return;
         }
         var pick = new ComboBox { ItemsSource = statics.Select(f => f.S("name")).ToList(), SelectedIndex = 0 };

@@ -5,8 +5,8 @@ using Microsoft.Extensions.Logging;
 
 namespace ADmiral.Ui;
 
-/// <summary>What the window remembers per Windows user (selected page and tree node, columns, sorting): the counterpart of
-/// the web UI's localStorage. No data about computers, never secrets.</summary>
+/// <summary>What the window remembers per Windows user (selected page and tree node, columns, sorting, the last report's layout and filter): the counterpart of
+/// the web UI's localStorage. Never secrets.</summary>
 internal sealed class UiStore(string? path)
 {
     private readonly JsonObject _values = Read(path);
