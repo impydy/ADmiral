@@ -204,6 +204,8 @@ internal sealed class SoftwareWindow : DetailWindow
     {
         AddSteps("sw.prev", "sw.next");
         AddSep();
+        AddTool("uninstall", "delete", "un.btn", _ => Main.UninstallDialog(_d!, () => Layer?.Close()));
+        AddSep();
         AddTool("close", "back", "cw.close", _ => Layer?.Close(), needsData: false);
     }
 

@@ -25,8 +25,8 @@ internal sealed partial class MainWindow : Window
 {
     private static readonly (string Title, (string Id, string Icon)[] Items)[] RailGroups =
     [
-        ("rail.inventory", [("devices", "computers"), ("users", "users"), ("printers", "printer"), ("-", ""), ("software", "apps"), ("vulns", "shield"), ("winupdates", "patch")]),
-        ("rail.actions", [("deployments", "rocket"), ("chains", "package"), ("packages", "library")]),
+        ("rail.inventory", [("devices", "computers"), ("users", "users"), ("printers", "printer"), ("hardware", "hardware"), ("-", ""), ("software", "apps"), ("vulns", "shield"), ("winupdates", "patch")]),
+        ("rail.actions", [("deployments", "rocket"), ("schedules", "sync"), ("reports", "report"), ("chains", "package"), ("packages", "library")]),
         ("rail.tools", [("remote", "ra"), ("message", "message")]),
     ];
 
@@ -337,7 +337,8 @@ internal sealed partial class MainWindow : Window
             ? new StackPanel { Spacing = 8, Margin = new Thickness(0, 2, 0, 8), Children = { logo, fold } }
             : new DockPanel { Margin = new Thickness(8, 2, 8, 10), Children = { fold.Docked(Dock.Right), Ui.Row(8, logo, Ui.Text("ADmiral", size: 15), ver) } };
 
-        var top = new StackPanel { Children = { brand, Line(new Thickness(6, 7)), Section("overview", "home") } };
+        var search = Item("scan", T("qs.rail"), false, QuickSearch);
+        var top = new StackPanel { Children = { brand, search, Line(new Thickness(6, 7)), Section("overview", "home") } };
         foreach (var (title, items) in RailGroups)
         {
             if (folded) top.Children.Add(Line(new Thickness(6, 8)));
@@ -562,6 +563,12 @@ internal sealed partial class MainWindow : Window
                 e.Handled = true;
                 shown.PrintShown();
             }
+            return;
+        }
+        if (ctrl && e.Key == Key.K)
+        {
+            e.Handled = true;
+            QuickSearch();
             return;
         }
         if (e.Key == Key.F5)

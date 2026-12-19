@@ -334,6 +334,9 @@ internal sealed class Table<T> where T : class
     }
 
     /// <summary>Show these rows; the selected ones that are still there stay selected, or those <paramref name="selected"/> picks.</summary>
+    // Theme.axaml: DataGrid ColumnHeaderHeight / RowHeight; the horizontal scroll bar with its border
+    private const double HeaderHeight = 27, RowHeight = 24, ScrollBarRoom = 20;
+
     public void Show(IReadOnlyList<T> rows, Func<T, bool>? selected = null)
     {
         var before = Selection.ToHashSet(ReferenceEqualityComparer.Instance);
@@ -342,6 +345,10 @@ internal sealed class Table<T> where T : class
         if (SortRequested is null && _sort is { } s && _cols.FirstOrDefault(c => IdOf(c) == s.Id) is { } col)
             rows = col.Key is { } key ? SortByKey(rows, key, s.Dir) : SortByText(rows, col.Text, s.Dir);
         Shown = rows;
+        // a grid sized by its rows (dialogs, short lists) leaves no room for the horizontal scroll bar, which then covers the
+        // last row: the header, the rows and the bar are reserved (up to the grid's maximum; a page-filling grid is taller anyway)
+        var room = HeaderHeight + Math.Max(1, rows.Count) * RowHeight + ScrollBarRoom;
+        View.MinHeight = Math.Min(room, double.IsInfinity(View.MaxHeight) ? HeaderHeight + 8 * RowHeight + ScrollBarRoom : View.MaxHeight);
         _filling = true;
         View.ItemsSource = rows;
         if (View.SelectionMode == DataGridSelectionMode.Single) View.SelectedItem = rows.FirstOrDefault(selected);

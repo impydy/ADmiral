@@ -146,6 +146,6 @@ public class PersistTests
     [Fact]
     public void SecretNames()
     {
-        Assert.Equal(["ldap_password", "winrm_password", "proxy_password", "vulns_api_key"], Persist.SecretNames);
+        Assert.Equal(["ldap_password", "winrm_password", "proxy_password", "vulns_api_key", "mail_password"], Persist.SecretNames);
     }
 }

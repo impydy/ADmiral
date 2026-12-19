@@ -147,8 +147,47 @@ public static class Retry
                 admiral?.Dispose();
             }
             Log.Logger.LogInformation("Retry: next pass in {Minutes} minute(s)", interval);
-            stop.WaitHandle.WaitOne(TimeSpan.FromMinutes(interval));
+            // meanwhile the deployment schedules are checked every minute: a maintenance window may be short
+            var until = DateTime.UtcNow.AddMinutes(interval);
+            while (!stop.IsCancellationRequested && DateTime.UtcNow < until)
+            {
+                ScheduleTick(home, stop);
+                var left = until - DateTime.UtcNow;
+                if (left <= TimeSpan.Zero) break;
+                stop.WaitHandle.WaitOne(left < ScheduleTickInterval ? left : ScheduleTickInterval);
+            }
         }
         Log.Logger.LogInformation("Retry loop stopped");
+    }
+
+    private static bool _tickFailed;
+
+    /// <summary>How often the service checks the deployment schedules.</summary>
+    public static readonly TimeSpan ScheduleTickInterval = TimeSpan.FromMinutes(1);
+
+    /// <summary>Start the deployment schedules whose window is open (see <see cref="AdmiralService.RunDueSchedules"/>) and wait
+    /// for the deployments started here to end before the instance is let go.</summary>
+    public static void ScheduleTick(string home, CancellationToken stop)
+    {
+        AdmiralService? admiral = null;
+        try
+        {
+            admiral = Load(home);
+            _tickFailed = false;
+            if (admiral.Settings.Mode == "ldap" && admiral.Settings.Ldap.Server.Length == 0) return;
+            if (admiral.Store.ReportSchedules().Count > 0) admiral.RunDueReports();
+            if (admiral.Store.Schedules().Count == 0) return;
+            if (admiral.RunDueSchedules().Count == 0) return;
+            while (!stop.IsCancellationRequested && admiral.DeploymentRunning()) stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception exc)              // a failing check must not stop the service (logged once until it works again)
+        {
+            if (!_tickFailed) Log.Logger.LogError(exc, "Deployment schedules check failed");
+            _tickFailed = true;
+        }
+        finally
+        {
+            admiral?.Dispose();
+        }
     }
 }

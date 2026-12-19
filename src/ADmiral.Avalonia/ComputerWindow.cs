@@ -15,8 +15,8 @@ internal sealed class ComputerWindow : DetailWindow
 {
     private static readonly (string Id, string Icon)[] Cats =
     [
-        ("computer", "computer"), ("ad_groups", "group"), ("apps", "apps"), ("disks", "disk"), ("monitors", "monitor"), ("nics", "nic"), ("hotfixes", "patch"),
-        ("services", "services"), ("local_admins", "admin"), ("local_users", "user"), ("local_groups", "group"), ("ad_users", "users"), ("logons", "log"),
+        ("computer", "computer"), ("ad_groups", "group"), ("apps", "apps"), ("health", "hardware"), ("disks", "disk"), ("monitors", "monitor"), ("nics", "nic"), ("hotfixes", "patch"),
+        ("services", "services"), ("startup", "next"), ("tasks", "report"), ("certificates", "shield"), ("local_admins", "admin"), ("local_users", "user"), ("local_groups", "group"), ("ad_users", "users"), ("logons", "log"),
         ("ports", "ping"), ("collections", "coll_stat"), ("tags", "tag"),
     ];
 
@@ -87,7 +87,8 @@ internal sealed class ComputerWindow : DetailWindow
     private static int Count(Comp c, string cat) => cat switch
     {
         "computer" => -1, "ad_groups" => Texts(c.Data["member_of"]).Count, "ports" => c.Ports.Count, "collections" => J.Rows(c.Data["fleets"]).Count(),
-        "tags" => c.Tags.Count, "local_users" => Accounts(c, true).Count, "ad_users" => Accounts(c, false).Count, _ => Items(c, cat).Count,
+        "tags" => c.Tags.Count, "local_users" => Accounts(c, true).Count, "ad_users" => Accounts(c, false).Count,
+        "health" => c.Data["hardware"].Kids("findings").Count, _ => Items(c, cat).Count,
     };
 
     private void Draw(Comp c)
@@ -247,6 +248,18 @@ internal sealed class ComputerWindow : DetailWindow
                              new("t.logon_type", LogonType), new("t.session", l => len.TryGetValue(l, out var s) ? Fmt.Uptime(s) : ""), F("t.source_ip", "ip")),
                     },
                 };
+            case "health":
+                return HealthPage(c);
+            case "startup":
+                return List(Items(c, "startup"), true, F("t.name", "name"), F("t.command", "command"), F("t.location", "location"), F("t.user", "user"));
+            case "tasks":
+                return List(Items(c, "tasks"), true, F("t.task", "name"), F("t.folder", "path"), F("t.state", "state"), F("t.run_as", "run_as"),
+                    new("t.highest", t => t.Bool("highest") is { } h ? Fmt.YesNo(h) : ""), F("t.action", "action"), new("t.last_run", t => Fmt.Date(t.S("last_run"))),
+                    new("t.next_run", t => Fmt.Date(t.S("next_run"))), new("t.last_result", TaskResult), F("t.author", "author"));
+            case "certificates":
+                return List(Items(c, "certificates"), true, new("t.subject", x => x.S("subject")), new("t.expires", x => Fmt.Date(x.S("not_after")), CertExpiry),
+                    F("t.issuer", "issuer"), F("t.store", "store"), new("t.private_key", x => x.Bool("private_key") is { } k ? Fmt.YesNo(k) : ""), F("t.usage", "usage"),
+                    F("t.friendly", "name"), F("t.thumbprint", "thumbprint"));
             case "ports":
                 return List(c.Ports.Select(p => p.ToString(CultureInfo.InvariantCulture)).ToList(), false, new("t.port", p => p), new("t.service_name", p => Fmt.Ports.GetValueOrDefault(int.Parse(p, CultureInfo.InvariantCulture))));
             case "collections":
@@ -266,6 +279,84 @@ internal sealed class ComputerWindow : DetailWindow
             default:
                 return TagsPage(c);
         }
+    }
+
+    // ------------------------------------------------------------------ hardware health and lifecycle
+    /// <summary>A task's last result: 0 is fine, 0x41301 still running; others as hex (Windows shows them so).</summary>
+    internal static string TaskResult(JsonObject t) => t.Num("last_result") is not { } r ? "" : r == 0 ? "0 (OK)"
+        : "0x" + unchecked((uint)(long)r).ToString("X", CultureInfo.InvariantCulture) + ((long)r == 0x41301 ? $" ({T("t.task_running")})" : "");
+
+    private static Control CertExpiry(JsonObject x)
+    {
+        var end = Fmt.Parse(x.S("not_after"));
+        var cls = end is not { } e ? "faint" : e < DateTimeOffset.UtcNow ? "st-bad" : e < DateTimeOffset.UtcNow.AddDays(30) ? "st-warn" : "";
+        return Ui.Text(Fmt.Date(x.S("not_after")), cls);
+    }
+
+    /// <summary>One finding of the hardware check as text.</summary>
+    internal static string FindingText(JsonObject f) =>
+        T("hw.f." + f.S("code"), [.. (f["values"] as JsonObject ?? []).Select(kv => (kv.Key, (object?)J.Text(kv.Value)))]);
+
+    internal static string AgeText(JsonNode? hw) => hw.Num("age_years") is not { } y ? hw.S("age_source") == "virtual" ? T("hw.virtual") : ""
+        : T("hw.age_years", ("y", Fmt.Dec(y, 1))) + (hw.S("age_source") == "bios" ? $" ({T("hw.from_bios")})" : "");
+
+    private Control HealthPage(Comp c)
+    {
+        var hw = c.Data["hardware"];
+        var findings = hw.Kids("findings");
+        var top = Ui.Col(6);
+        Printable.Add(() => new PrintContent([T("cw.cat.health")], [.. findings.Select(f => new[] { FindingText(f) })]));
+        if (findings.Count == 0) top.Children.Add(Ui.Callout(T(c.Inv is null ? "cw.never" : "hw.all_ok"), c.Inv is null ? "info" : "shield"));
+        foreach (var f in findings) top.Children.Add(Ui.Callout(FindingText(f), "warn", bad: f.S("level") == "bad"));
+
+        var dates = Ui.Col(0, Section("hw.lifecycle"), Field(T("f.purchase"), Fmt.Day(c.S("purchase_date"))), Field(T("f.warranty_end"), Fmt.Day(c.S("warranty_end")),
+                hw.S("warranty") switch { "expired" => "st-bad", "soon" => "st-warn", _ => "" }),
+            Field(T("f.age"), AgeText(hw), hw.Truthy("replace") ? "st-warn" : ""), Field(T("f.bios_date"), Fmt.Day(c.I("bios_date"))));
+        var edit = Ui.Btn(T("hw.edit_dates"), () => EditDates(c), "edit");
+        edit.HorizontalAlignment = HorizontalAlignment.Left;
+        dates.Children.Add(edit);
+        dates.MaxWidth = 560;
+        dates.HorizontalAlignment = HorizontalAlignment.Left;
+        dates.Margin = new Thickness(0, 8, 0, 0);
+        top.Children.Add(dates);
+
+        static string Pct(JsonObject b) => b.Num("design_mwh") is { } d && d > 0 && b.Num("full_mwh") is { } f && f > 0 ? Fmt.Dec(Math.Min(100, f / d * 100), 0) + "%" : "";
+        var disks = List(Items(c, "physical_disks"), false, F("t.disk", "name"), F("t.media", "media"), F("t.bus", "bus"), new("t.size", d => Fmt.Gb(d.Num("size_gb")), Num: true),
+            new("t.health", DiskHealth, d => Ui.Text(DiskHealth(d), d.S("health") switch { "Healthy" => "st-ok", "Warning" => "st-warn", "" => "faint", _ => "st-bad" })),
+            new("t.wear", d => d.Truthy("wear") || d.S("wear") == "0" ? d.S("wear") + "%" : "", Num: true), new("t.temp", d => d.Truthy("temperature") ? d.S("temperature") + " °C" : "", Num: true),
+            new("t.power_on", d => d.Truthy("power_on_hours") ? d.S("power_on_hours") + " h" : "", Num: true), F("t.read_errors", "read_errors"), F("t.serial", "serial"), F("t.firmware", "firmware"));
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto") };
+        static Control Head(string key, string icon)
+        {
+            var h = Ui.Row(6, Ui.Icon(icon), Ui.Text(T(key), "fsec"));
+            h.Margin = new Thickness(0, 10, 0, 2);
+            return h;
+        }
+        grid.Children.AddRange([top, Head("hw.physical_disks", "disk").At(1), disks.At(2)]);
+        if (Items(c, "batteries") is { Count: > 0 } batteries)
+            grid.Children.AddRange([Head("hw.batteries", "hardware").At(3),
+                List(batteries, false, F("t.battery", "name"), F("t.manufacturer", "manufacturer"), new("t.design", b => b.Truthy("design_mwh") ? $"{b.S("design_mwh")} mWh" : "", Num: true),
+                    new("t.full", b => b.Truthy("full_mwh") ? $"{b.S("full_mwh")} mWh" : "", Num: true), new("t.capacity", Pct, Num: true), F("t.cycles", "cycles"), F("t.serial", "serial")).At(4)]);
+        return new ScrollViewer { Content = grid };
+    }
+
+    /// <summary>Windows Storage's health word in the program's language (anything else as it came).</summary>
+    private static string DiskHealth(JsonObject d) => d.S("health") switch { "Healthy" => T("hw.disk.ok"), "Warning" => T("hw.disk.warn"), "Unhealthy" => T("hw.disk.bad"), var h => h };
+
+    /// <summary>The purchase date and warranty end, entered by hand (yyyy-MM-dd; empty clears it).</summary>
+    private void EditDates(Comp c)
+    {
+        TextBox purchase = new() { Text = c.S("purchase_date"), PlaceholderText = "yyyy-mm-dd", Width = 160 }, warranty = new() { Text = c.S("warranty_end"), PlaceholderText = "yyyy-mm-dd", Width = 160 };
+        Layer? layer = null;
+        void Save() => _ = Main.Guard(async () =>
+        {
+            string p = purchase.Text ?? "", w = warranty.Text ?? "";
+            await Task.Run(() => Main.Service.SetLifecycle([c.Guid], p, w));
+            layer!.Close();
+            await LoadAsync();
+        });
+        var body = Ui.Col(10, Ui.Field(T("f.purchase"), purchase), Ui.Field(T("f.warranty_end"), warranty), Ui.Wrapped(T("hw.dates_hint"), "faint"));
+        layer = Main.Dialog(T("hw.edit_title", ("name", c.Name)), body, [Ui.Btn(T("d.cancel"), () => layer!.Close()), Ui.Btn(T("d.save"), Save, primary: true)], width: 460);
     }
 
     internal static string GroupName(string dn) => dn.Split(',')[0] is var n && n.StartsWith("CN=", StringComparison.OrdinalIgnoreCase) ? n[3..] : n;

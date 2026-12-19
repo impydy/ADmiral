@@ -284,6 +284,53 @@ public static class Db
             PRIMARY KEY (guid, day)
         ) WITHOUT ROWID;
         """,
+        // 21: hardware lifecycle dates entered by hand, and deployments that start by themselves in a maintenance window
+        """
+        ALTER TABLE computers ADD COLUMN purchase_date TEXT;
+        ALTER TABLE computers ADD COLUMN warranty_end TEXT;
+        CREATE TABLE IF NOT EXISTS deploy_schedule (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            name            TEXT NOT NULL,
+            action          TEXT NOT NULL,              -- install | chain | uninstall
+            package_id      TEXT NOT NULL,              -- uninstall: the program's Software key
+            file            TEXT NOT NULL DEFAULT '',
+            args            TEXT NOT NULL DEFAULT '',
+            computers       TEXT NOT NULL DEFAULT '[]', -- JSON: computer GUIDs
+            fleets          TEXT NOT NULL DEFAULT '[]', -- JSON: collection ids (members when the window opens)
+            repeat          TEXT NOT NULL,              -- once | daily | weekly | monthly
+            days            INTEGER NOT NULL DEFAULT 0, -- weekly: bit 0 = Monday; monthly: day of the month
+            start_date      TEXT NOT NULL,              -- yyyy-MM-dd, local
+            start_time      TEXT NOT NULL,              -- HH:mm, local: the window opens
+            window_minutes  INTEGER NOT NULL,
+            skip_current    INTEGER NOT NULL DEFAULT 0,
+            enabled         INTEGER NOT NULL DEFAULT 1,
+            next_run        TEXT,                       -- UTC
+            last_run        TEXT,
+            last_deployment INTEGER,
+            last_error      TEXT,
+            created         TEXT NOT NULL,
+            updated         TEXT NOT NULL
+        );
+        """,
+        // 22: reports that are sent by e-mail on a schedule
+        """
+        CREATE TABLE IF NOT EXISTS report_schedule (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            report      TEXT NOT NULL,              -- computers | hardware | software | vulns | deployments
+            format      TEXT NOT NULL,              -- xlsx | pdf
+            recipients  TEXT NOT NULL,              -- JSON: e-mail addresses
+            repeat      TEXT NOT NULL,              -- daily | weekly | monthly
+            days        INTEGER NOT NULL DEFAULT 0, -- weekly: bit 0 = Monday; monthly: day of the month
+            start_time  TEXT NOT NULL,              -- HH:mm, local
+            enabled     INTEGER NOT NULL DEFAULT 1,
+            next_run    TEXT,                       -- UTC
+            last_run    TEXT,
+            last_error  TEXT,
+            created     TEXT NOT NULL,
+            updated     TEXT NOT NULL
+        );
+        """,
     ];
 
     /// <summary>The computer fields that come from Active Directory (replaced by every AD sync).</summary>
@@ -291,7 +338,8 @@ public static class Db
         ["name", "dns_hostname", "dn", "ou", "os", "os_version", "enabled", "last_logon", "created", "description", "location", "member_of", "sid"];
 
     /// <summary>The list sections of an inventory, stored as rows of computer_items.</summary>
-    public static readonly IReadOnlyList<string> ListKinds = ["disks", "nics", "hotfixes", "apps", "services", "local_admins", "logons", "user_accounts", "local_groups", "monitors", "bitlocker"];
+    public static readonly IReadOnlyList<string> ListKinds = ["disks", "nics", "hotfixes", "apps", "services", "local_admins", "logons", "user_accounts", "local_groups", "monitors", "bitlocker",
+        "physical_disks", "batteries", "startup", "tasks", "certificates"];
 
     /// <summary>Now, UTC, to the second, ISO-8601: "2026-11-21T10:00:00+00:00" (the format of every DB timestamp).</summary>
     public static string UtcNow() => FormatUtc(DateTimeOffset.UtcNow);
@@ -1025,6 +1073,25 @@ public sealed class Store : IDisposable
         return outMap;
     }
 
+    /// <summary>The rows of the given list sections of every visible computer: guid -> kind -> rows. The kinds must be
+    /// <see cref="Db.ListKinds"/>.</summary>
+    public Dictionary<string, Dictionary<string, List<JsonObject>>> ItemsOfKinds(IReadOnlyList<string> kinds)
+    {
+        if (kinds.Count == 0 || kinds.Any(k => !Db.ListKinds.Contains(k))) throw new ArgumentException("unknown list section");
+        var outMap = new Dictionary<string, Dictionary<string, List<JsonObject>>>(StringComparer.Ordinal);
+        var marks = string.Join(",", kinds.Select(_ => "?"));
+        foreach (var r in Query($"SELECT i.guid, i.kind, i.data FROM computer_items i JOIN computers c ON c.guid = i.guid "
+                                + $"WHERE c.hidden = 0 AND i.kind IN ({marks}) ORDER BY i.guid, i.kind, i.pos", [.. kinds]))
+        {
+            var g = (string)r["guid"]!;
+            if (!outMap.TryGetValue(g, out var byKind)) outMap[g] = byKind = [];
+            var kind = (string)r["kind"]!;
+            if (!byKind.TryGetValue(kind, out var list)) byKind[kind] = list = [];
+            list.Add(ParseObject(r["data"]));
+        }
+        return outMap;
+    }
+
     public Dictionary<string, int> ItemCounts(string guid) =>
         Query("SELECT kind, COUNT(*) AS n FROM computer_items WHERE guid = ? GROUP BY kind", guid)
             .ToDictionary(r => (string)r["kind"]!, r => (int)(long)r["n"]!);
@@ -1643,6 +1710,119 @@ public sealed class Store : IDisposable
     private static string MessageStatus(Row r, DateTimeOffset? now) =>
         r["status"] as string == "running" && Db.ParseIso(r["ts"] as string) is { } ts && (now ?? DateTimeOffset.UtcNow) - ts > MessageStaleAfter
             ? "interrupted" : (string)r["status"]!;
+
+    // ------------------------------------------------------------------ hardware lifecycle
+    /// <summary>Set the purchase date / warranty end (yyyy-MM-dd, or null to clear) of computers.</summary>
+    /// <summary>Set the purchase date and / or the warranty end (yyyy-MM-dd, null = clear) of computers; a field whose
+    /// set* flag is false is left as it is.</summary>
+    public void SetLifecycle(IEnumerable<string> guids, bool setPurchase, string? purchase, bool setWarranty, string? warranty) => InTx(() =>
+    {
+        Bump();
+        foreach (var g in guids)
+        {
+            if (setPurchase) Execute("UPDATE computers SET purchase_date = ? WHERE guid = ?", purchase, g);
+            if (setWarranty) Execute("UPDATE computers SET warranty_end = ? WHERE guid = ?", warranty, g);
+        }
+    });
+
+    // ------------------------------------------------------------------ deployment schedules
+    private static DeploySchedule ToSchedule(Row r) => new()
+    {
+        Id = (long)r["id"]!, Name = (string)r["name"]!, Action = (string)r["action"]!, PackageId = (string)r["package_id"]!,
+        File = r["file"] as string ?? "", Args = r["args"] as string ?? "",
+        Computers = JsonSerializer.Deserialize<List<string>>(r["computers"] as string ?? "[]") ?? [],
+        Fleets = JsonSerializer.Deserialize<List<long>>(r["fleets"] as string ?? "[]") ?? [],
+        Repeat = (string)r["repeat"]!, Days = (int)(long)r["days"]!,
+        StartDate = DateOnly.ParseExact((string)r["start_date"]!, "yyyy-MM-dd", CultureInfo.InvariantCulture),
+        StartTime = TimeOnly.ParseExact((string)r["start_time"]!, "HH:mm", CultureInfo.InvariantCulture),
+        WindowMinutes = (int)(long)r["window_minutes"]!, SkipCurrent = (long)r["skip_current"]! != 0, Enabled = (long)r["enabled"]! != 0,
+        NextRun = Db.ParseIso(r["next_run"] as string), LastRun = Db.ParseIso(r["last_run"] as string),
+        LastDeployment = r["last_deployment"] as long?, LastError = r["last_error"] as string,
+    };
+
+    public List<DeploySchedule> Schedules() => [.. Query("SELECT * FROM deploy_schedule ORDER BY name COLLATE NOCASE, id").Select(ToSchedule)];
+
+    public DeploySchedule? Schedule(long id) => Query("SELECT * FROM deploy_schedule WHERE id = ?", id).Select(ToSchedule).FirstOrDefault();
+
+    /// <summary>Create (<see cref="DeploySchedule.Id"/> 0) or replace a schedule; returns its id. The run state
+    /// (last run, deployment, error) of an existing one is kept.</summary>
+    public long SaveSchedule(DeploySchedule s) => InTx(() =>
+    {
+        var now = Db.UtcNow();
+        object?[] values =
+        [
+            s.Name, s.Action, s.PackageId, s.File, s.Args, JsonSerializer.Serialize(s.Computers), JsonSerializer.Serialize(s.Fleets), s.Repeat, (long)s.Days,
+            s.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), s.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+            (long)s.WindowMinutes, s.SkipCurrent ? 1L : 0L, s.Enabled ? 1L : 0L, s.NextRun is { } n ? Db.FormatUtc(n) : null,
+        ];
+        if (s.Id == 0)
+        {
+            Execute("INSERT INTO deploy_schedule (name, action, package_id, file, args, computers, fleets, repeat, days, start_date, start_time, "
+                    + "window_minutes, skip_current, enabled, next_run, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [.. values, now, now]);
+            return LastId();
+        }
+        if (Execute("UPDATE deploy_schedule SET name=?, action=?, package_id=?, file=?, args=?, computers=?, fleets=?, repeat=?, days=?, start_date=?, "
+                    + "start_time=?, window_minutes=?, skip_current=?, enabled=?, next_run=?, updated=? WHERE id=?", [.. values, now, s.Id]) == 0)
+            throw new KeyNotFoundException($"Schedule {s.Id} not found");
+        return s.Id;
+    });
+
+    public void DeleteSchedule(long id) => InTx(() => Execute("DELETE FROM deploy_schedule WHERE id = ?", id));
+
+    /// <summary>Take the run of a window: moves next_run on, but only if nobody did it meanwhile (another ADmiral on the same
+    /// data folder, e.g. the background service). True: this caller runs it.</summary>
+    public bool ClaimSchedule(long id, DateTimeOffset expected, DateTimeOffset? next, DateTimeOffset now) => InTx(() =>
+        Execute("UPDATE deploy_schedule SET next_run = ?, last_run = ? WHERE id = ? AND enabled = 1 AND next_run = ?",
+                next is { } n ? Db.FormatUtc(n) : null, Db.FormatUtc(now), id, Db.FormatUtc(expected)) == 1);
+
+    /// <summary>Record how the last run went (its deployment, or why it did not start).</summary>
+    public void ScheduleResult(long id, long? deployment, string? error) => InTx(() =>
+        Execute("UPDATE deploy_schedule SET last_deployment = COALESCE(?, last_deployment), last_error = ? WHERE id = ?", deployment, error, id));
+
+    // ------------------------------------------------------------------ report schedules
+    private static ReportSchedule ToReport(Row r) => new()
+    {
+        Id = (long)r["id"]!, Name = (string)r["name"]!, Report = (string)r["report"]!, Format = (string)r["format"]!,
+        Recipients = JsonSerializer.Deserialize<List<string>>(r["recipients"] as string ?? "[]") ?? [],
+        Repeat = (string)r["repeat"]!, Days = (int)(long)r["days"]!,
+        StartTime = TimeOnly.ParseExact((string)r["start_time"]!, "HH:mm", CultureInfo.InvariantCulture), Enabled = (long)r["enabled"]! != 0,
+        NextRun = Db.ParseIso(r["next_run"] as string), LastRun = Db.ParseIso(r["last_run"] as string), LastError = r["last_error"] as string,
+    };
+
+    public List<ReportSchedule> ReportSchedules() => [.. Query("SELECT * FROM report_schedule ORDER BY name COLLATE NOCASE, id").Select(ToReport)];
+
+    public ReportSchedule? ReportSchedule(long id) => Query("SELECT * FROM report_schedule WHERE id = ?", id).Select(ToReport).FirstOrDefault();
+
+    /// <summary>Create (<see cref="ReportSchedule.Id"/> 0) or replace a report schedule; returns its id. The run state is kept.</summary>
+    public long SaveReportSchedule(ReportSchedule s) => InTx(() =>
+    {
+        var now = Db.UtcNow();
+        object?[] values =
+        [
+            s.Name, s.Report, s.Format, JsonSerializer.Serialize(s.Recipients), s.Repeat, (long)s.Days, s.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+            s.Enabled ? 1L : 0L, s.NextRun is { } n ? Db.FormatUtc(n) : null,
+        ];
+        if (s.Id == 0)
+        {
+            Execute("INSERT INTO report_schedule (name, report, format, recipients, repeat, days, start_time, enabled, next_run, created, updated) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?)", [.. values, now, now]);
+            return LastId();
+        }
+        if (Execute("UPDATE report_schedule SET name=?, report=?, format=?, recipients=?, repeat=?, days=?, start_time=?, enabled=?, next_run=?, updated=? WHERE id=?",
+                    [.. values, now, s.Id]) == 0)
+            throw new KeyNotFoundException($"Report schedule {s.Id} not found");
+        return s.Id;
+    });
+
+    public void DeleteReportSchedule(long id) => InTx(() => Execute("DELETE FROM report_schedule WHERE id = ?", id));
+
+    /// <summary>Take a due report: moves next_run on, but only if nobody did it meanwhile. True: this caller sends it.</summary>
+    public bool ClaimReport(long id, DateTimeOffset expected, DateTimeOffset? next, DateTimeOffset now) => InTx(() =>
+        Execute("UPDATE report_schedule SET next_run = ?, last_run = ? WHERE id = ? AND enabled = 1 AND next_run = ?",
+                next is { } n ? Db.FormatUtc(n) : null, Db.FormatUtc(now), id, Db.FormatUtc(expected)) == 1);
+
+    /// <summary>Record how the last sending went (null: sent).</summary>
+    public void ReportResult(long id, string? error) => InTx(() => Execute("UPDATE report_schedule SET last_error = ? WHERE id = ?", error, id));
 
     // ------------------------------------------------------------------ activity
     public void Log(string action, string detail = "") => InTx(() =>

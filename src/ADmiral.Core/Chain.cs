@@ -276,6 +276,7 @@ public static partial class Chain
         "shutdown" => $"shutdown in {s.Seconds}s" + PowerText(s.Text),
         "wol" => $"wake on LAN (wait {s.Seconds}s)",
         "powershell" or "cmd" => $"{s.Type}: {FirstLine(s.Script)}",
+        "uninstall" => $"uninstall {s.Path}" + (string.IsNullOrEmpty(s.Args) ? "" : $" (switches for an uninstaller without a quiet command: {s.Args})"),
         _ => s.Type,
     } + (s.ContinueOnError == true ? " [continue on error]" : "");
 
@@ -553,6 +554,53 @@ public static partial class Chain
         return Frame(string.Join("\n", "  $ErrorActionPreference = 'Continue'", call, "  $code = $LASTEXITCODE",
                                  "  if ($code -eq $null) { $code = 0 }"), run, out_, tmp);
     }
+
+    /// <summary>Remove a program as SYSTEM. <paramref name="namesFile"/> (UTF-8, one per line) holds the exact display names
+    /// the inventory reported for it; they are data, never script text. Every matching entry of the computer's own
+    /// uninstall register is removed: an MSI product with <c>msiexec /x {code} /qn /norestart</c>, anything else with its
+    /// QuietUninstallString, or its UninstallString plus <paramref name="args"/> (the uninstaller's silent switches). An entry
+    /// with neither is refused rather than started with a window nobody can answer. Exit code: 0, 3010 (restart needed) or
+    /// the first failure; 1605 (not installed) counts as done. Nothing found: 0, "not installed".</summary>
+    public static string UninstallScript(string namesFile, string args, string run, string out_, string tmp)
+    {
+        args = Deploy.ValidArgs((args ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' '));
+        return Frame(string.Join("\n",
+            $"  $want = @([IO.File]::ReadAllLines({Deploy.Q(namesFile)}, [Text.Encoding]::UTF8) | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ }})",
+            $"  $extra = {Deploy.Q(args)}",
+            "  $keys = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
+            "  function Find-Entries { @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and ($want -contains ([string]$_.DisplayName).Trim()) -and -not $_.ParentKeyName }) }",
+            "  function Run-Line($line) {",
+            "    $p = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/s', '/c', ('\"' + $line + '\"')) -Wait -PassThru -WindowStyle Hidden",
+            "    [int]$p.ExitCode",
+            "  }",
+            "  $hits = Find-Entries",
+            "  $lines = @(); $code = 0; $fail = $null; $reboot = $false",
+            "  if ($hits.Count -eq 0) { $lines += 'Not installed: nothing to remove' }",
+            "  foreach ($h in $hits) {",
+            "    $id = [string]$h.PSChildName; $u = [string]$h.UninstallString; $qu = [string]$h.QuietUninstallString; $label = ([string]$h.DisplayName + ' ' + [string]$h.DisplayVersion).Trim()",
+            "    if ($id -match '^\\{[0-9A-Fa-f-]{36}\\}$' -and ($h.WindowsInstaller -eq 1 -or $u -match 'msiexec')) {",
+            "      $lines += \"${label}: msiexec /x $id /qn /norestart\"",
+            "      $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\msiexec.exe') -ArgumentList @('/x', $id, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden",
+            "      $c = [int]$p.ExitCode",
+            "    } elseif ($qu) { $lines += \"${label}: $qu $extra\".TrimEnd(); $c = Run-Line (($qu + ' ' + $extra).Trim()) }",
+            "    elseif ($u -and $extra) { $lines += \"${label}: $u $extra\"; $c = Run-Line ($u + ' ' + $extra) }",
+            "    else { $lines += \"${label}: no silent uninstall command is registered; give the uninstaller's silent switches (e.g. /S)\"; $c = 1 }",
+            "    if ($c -eq 1605) { $c = 0 }",
+            "    $lines += \"  exit code $c\"",
+            "    if ($c -eq 3010 -or $c -eq 1641) { $reboot = $true } elseif ($c -ne 0 -and $fail -eq $null) { $fail = $c }",
+            "  }",
+            "  if ($hits.Count -gt 0 -and $fail -eq $null) {",
+            "    Start-Sleep -Seconds 3",
+            "    $left = Find-Entries",
+            "    if ($left.Count -gt 0) { $lines += ('Still listed: ' + (($left | ForEach-Object { [string]$_.DisplayName }) -join ', ') + ' (the uninstaller may still be running or wait for a restart)') }",
+            "  }",
+            "  $out = $lines -join \"`n\"",
+            "  $code = $(if ($fail -ne $null) { $fail } elseif ($reboot) { 3010 } else { 0 })"), run, out_, tmp);
+    }
+
+    /// <summary>The display names an uninstall looks for, as the file sent with it (UTF-8, one per line).</summary>
+    public static byte[] NamesFileBytes(IEnumerable<string> names) =>
+        new UTF8Encoding(false).GetBytes(string.Join("\n", names.Select(n => n.Replace('\r', ' ').Replace('\n', ' ').Trim()).Where(n => n.Length > 0)) + "\n");
 
     /// <summary>Show the message in <paramref name="textFile"/> (UTF-8) to every user logged on to the computer
     /// (msg.exe *, for <paramref name="seconds"/>). No logged-on user is not an error: there is nobody to tell.</summary>

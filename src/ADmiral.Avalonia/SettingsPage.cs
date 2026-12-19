@@ -19,8 +19,8 @@ internal sealed class SettingsPage
 {
     private static readonly (string Id, string[] Keys)[] Groups =
     [
-        ("general", ["appearance", "messages"]), ("connections", ["directory", "proxy"]),
-        ("inventory", ["scanning", "collect", "winrm", "offline", "logins", "retry"]), ("security", ["vulns", "updates"]),
+        ("general", ["appearance", "messages"]), ("connections", ["directory", "proxy", "mail"]),
+        ("inventory", ["scanning", "collect", "winrm", "offline", "logins", "retry", "lifecycle"]), ("security", ["vulns", "updates"]),
         ("deploy", ["packages", "deploy"]), ("troubleshoot", ["diag", "logs"]), (UpdateGroup, ["appupd"]),
     ];
 
@@ -55,6 +55,7 @@ internal sealed class SettingsPage
         Section("messages", T("s.messages"), Num("messages.history_keep", "s.msg_keep"), Hint("s.msg_hint"));
         Section("directory", T("s.directory"), Ldap());
         Section("proxy", T("s.proxy"), Proxy());
+        Section("mail", T("s.mail"), Mail());
         Section("scanning", T("s.scanning"),
             Cols(2, Txt("scan.ports", "s.ports", string.Join(", ", (_cfg["scan"]!["ports"] as JsonArray ?? []).Select(J.Text)), mono: true), Num("scan.timeout", "s.timeout"),
                  Num("scan.workers", "s.probes"), Num("scan.interval_minutes", "s.ping_interval")),
@@ -67,6 +68,10 @@ internal sealed class SettingsPage
         Section("offline", T("s.offline"), OfflineFiles());
         Section("logins", T("s.logins"), LoginTracking());
         Section("retry", T("s.retry"), RetryService());
+        Section("lifecycle", T("s.lifecycle"),
+            Cols(2, Num("lifecycle.replace_years", "s.replace_years"), Num("lifecycle.battery_min_percent", "s.battery_min_percent"),
+                 Num("lifecycle.warranty_warn_days", "s.warranty_warn_days"), Num("lifecycle.cert_warn_days", "s.cert_warn_days")),
+            Hint("s.lifecycle_hint"));
         Section("vulns", T("s.vulns"), Vulns());
         Section("updates", T("s.updates"), SecurityUpdates());
         Section("packages", T("s.packages"), Packages());
@@ -308,6 +313,12 @@ internal sealed class SettingsPage
             ["packages"] = new JsonObject { ["folder"] = V("packages.folder"), ["choco_enabled"] = C("packages.choco_enabled"), ["choco_check_hours"] = N("packages.choco_check_hours") },
             ["deploy"] = new JsonObject { ["timeout_minutes"] = N("deploy.timeout_minutes") },
             ["messages"] = new JsonObject { ["history_keep"] = N("messages.history_keep") },
+            ["lifecycle"] = new JsonObject
+            {
+                ["replace_years"] = N("lifecycle.replace_years"), ["warranty_warn_days"] = N("lifecycle.warranty_warn_days"),
+                ["cert_warn_days"] = N("lifecycle.cert_warn_days"), ["battery_min_percent"] = N("lifecycle.battery_min_percent"),
+            },
+            ["mail"] = new JsonObject { ["host"] = V("mail.host"), ["port"] = N("mail.port"), ["security"] = V("mail.security"), ["from"] = V("mail.from"), ["user"] = V("mail.user") },
             ["proxy"] = new JsonObject { ["url"] = V("proxy.url"), ["pac"] = V("proxy.pac"), ["user"] = V("proxy.user"), ["allow_untrusted_pac"] = C("proxy.allow_untrusted_pac") },
             ["appupdate"] = new JsonObject { ["enabled"] = C("appupdate.enabled"), ["use_proxy"] = C("appupdate.use_proxy") },
             ["updates"] = new JsonObject { ["enabled"] = C("updates.enabled"), ["refresh_hours"] = N("updates.refresh_hours"), ["grace_days"] = N("updates.grace_days") },
@@ -379,6 +390,34 @@ internal sealed class SettingsPage
         NtlmOnlyWithKerberos("ldap.auth", "ldap.ntlm_fallback");
         if (_cfg.S("mode") == "demo") p.Opacity = 0.55;
         return p;
+    }
+
+    /// <summary>The mail server scheduled reports go through, and a test mail.</summary>
+    private StackPanel Mail()
+    {
+        var result = Out("muted");
+        var to = new TextBox { PlaceholderText = "admin@contoso.local", Width = 260, IsEnabled = _editable };
+        return Ui.Col(10,
+            Cols(2, Txt("mail.host", "s.mail_host", hint: "smtp.contoso.local"), Num("mail.port", "s.mail_port"),
+                 Sel("mail.security", "s.mail_security", ("starttls", T("s.mail_starttls")), ("none", T("s.mail_none"))), Txt("mail.from", "s.mail_from", hint: "admiral@contoso.local"),
+                 Txt("mail.user", "s.mail_user"), Secret("mail.password", "s.mail_pw")),
+            Hint("s.mail_hint"),
+            Ui.Row(8, to, Act("s.mail_test", async () =>
+            {
+                Say(result, T("s.mail_testing"), "muted");
+                try
+                {
+                    await StoreAsync();
+                    var address = to.Text ?? "";
+                    var r = J.Obj(await Task.Run(() => Service.TestMail(address)));
+                    Say(result, r.S("message"), r.Truthy("ok") ? "st-ok" : "st-bad");
+                }
+                catch (Exception exc) when (exc is ConfigError or ArgumentException)
+                {
+                    Say(result, exc.Message, "st-bad");
+                }
+            }, "message")),
+            result);
     }
 
     private StackPanel Proxy()

@@ -36,6 +36,8 @@ internal sealed class ArgsField
     public static string Extension(string? path) => Path.GetExtension(path ?? "").ToLowerInvariant() switch { ".msi" => "msi", ".exe" => "exe", _ => "" };
     public static string[] Presets(string? path) => Extension(path) switch { "msi" => Msi, "exe" => Exe, _ => [""] };
 
+    public void Set(string text) => _box.Text = text;
+
     public void For(string path)
     {
         _presets.Children.Clear();
@@ -198,7 +200,7 @@ internal sealed partial class MainWindow
         var table = new Table<LiveRow>(
         [
             C("created", "dp.col.last", d => Fmt.Date(d.S("created"))) with { Key = r => r.Data.S("created") },
-            C("package", "dp.col.deployment", d => d.S("package_name"), d => Ui.Row(6, Ui.Text(d.S("package_name") + (d.Truthy("version") ? $" (v.{d.S("version")})" : "")), Ui.Text(d.S("args"), "mono"))),
+            C("package", "dp.col.deployment", d => d.S("package_name"), d => Ui.Row(6, d.S("kind") == "uninstall" ? Ui.Chip(T("un.kind"), "st-warn") : new Panel(), Ui.Text(d.S("package_name") + (d.Truthy("version") ? $" (v.{d.S("version")})" : "")), Ui.Text(d.S("args"), "mono"))),
             C("total", "dp.col.to", d => T("dp.devices", ("n", d.S("total")))) with { Key = r => r.Data.Int("total") },
             C("statuses", "dp.col.statuses", _ => "", StatusCells) with { Key = r => r.Data.Int("failed") * 1e6 + r.Data.Int("unreachable") * 1e3 + r.Data.Int("cancelled") * 10 + r.Data.Int("reboot") },
             C("avg", "dp.col.avg", d => Duration(d.Num("avg_seconds"))) with { Key = r => r.Data.Num("avg_seconds") ?? -1 },
@@ -285,7 +287,7 @@ internal sealed partial class MainWindow
             shown = d;
             var rows = d.Kids("targets");
             var waiting = d.S("status") == "running" ? rows.Count(Waiting) : 0;
-            var text = T("dp.detail", ("id", d.S("id")), ("file", d.S("kind") == "chain" ? T("ch.chain") : d.S("file")), ("args", d.S("args") is { Length: > 0 } a ? a : "–"));
+            var text = T("dp.detail", ("id", d.S("id")), ("file", d.S("kind") switch { "chain" => T("ch.chain"), "uninstall" => T("un.kind"), _ => d.S("file") }), ("args", d.S("args") is { Length: > 0 } a ? a : "–"));
             if (headText != text + waiting)
             {
                 headText = text + waiting;
@@ -381,7 +383,7 @@ internal sealed partial class MainWindow
         var split = new Grid { RowDefinitions = new RowDefinitions("*,2*"), RowSpacing = 4 };
         split.Children.AddRange([list, detail.At(1)]);
         _ = Refresh();
-        return Page(Ui.PageHead("rocket", T("nav.deployments"), "", Ui.Btn(T("dp.deploy"), () => _ = DeployDialog(), primary: true)), Page(Ui.Col(0, cards, bar), split));
+        return Page(Ui.PageHead("rocket", T("nav.deployments"), "", Ui.Btn(T("nav.schedules"), () => SetSection("schedules"), "sync"), Ui.Btn(T("dp.deploy"), () => _ = DeployDialog(), primary: true)), Page(Ui.Col(0, cards, bar), split));
     }
 
     private Task ExportDeployments(IReadOnlyList<LiveRow> rows, bool xlsx) => Guard(async () =>
@@ -591,7 +593,12 @@ internal sealed partial class MainWindow
         }), primary: true);
         Chosen();
         DrawList();
-        layer = Dialog(T("dp.new"), body, [Ui.Btn(T("d.cancel"), () => layer!.Close()), go]);
+        var schedule = Ui.Btn(T("sch.schedule"), () =>
+        {
+            layer!.Close();
+            _ = ScheduleDialog(null, new SchedulePrefill(option?.Steps is not null ? "chain" : "install", option?.PackageId ?? "", option?.Path ?? "", [.. sel], [.. fleetSel]));
+        }, "sync").Tip(T("sch.schedule_tip"));
+        layer = Dialog(T("dp.new"), body, [Ui.Btn(T("d.cancel"), () => layer!.Close()), go], left: [schedule]);
     }
 
     /// <summary>Start the confirmed deployment (after reading the inventories again, when asked) and show it on its page.</summary>

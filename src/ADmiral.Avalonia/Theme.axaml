@@ -70,6 +70,24 @@
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#1b1b1b" />
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#1b1b1b" />
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundDisabled" Color="#a8a8a8" />
+        <!-- the calendar of the date pickers: no grey boxes for the other months' days, the accent for the chosen day -->
+        <SolidColorBrush x:Key="CalendarViewBackground" Color="#ffffff" />
+        <SolidColorBrush x:Key="CalendarViewBorderBrush" Color="#ffffff" />
+        <SolidColorBrush x:Key="CalendarViewForeground" Color="#1b1b1b" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemForeground" Color="#1b1b1b" />
+        <SolidColorBrush x:Key="CalendarViewOutOfScopeBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewOutOfScopeForeground" Color="#b0b0b0" />
+        <SolidColorBrush x:Key="CalendarViewHoverBorderBrush" Color="#99d1ff" />
+        <SolidColorBrush x:Key="CalendarViewPressedBorderBrush" Color="#0063b1" />
+        <SolidColorBrush x:Key="CalendarViewSelectedBorderBrush" Color="#0063b1" />
+        <SolidColorBrush x:Key="CalendarViewSelectedHoverBorderBrush" Color="#0063b1" />
+        <SolidColorBrush x:Key="CalendarViewSelectedPressedBorderBrush" Color="#004c8a" />
+        <SolidColorBrush x:Key="CalendarViewTodayForeground" Color="#ffffff" />
+        <SolidColorBrush x:Key="CalendarViewNavigationButtonBorderBrushPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemRevealBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemRevealBorderBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarDay" Color="#e5f3ff" />
+        <SolidColorBrush x:Key="CalendarToday" Color="#0063b1" />
       </ResourceDictionary>
       <ResourceDictionary x:Key="Dark">
         <SolidColorBrush x:Key="Win" Color="#1f1f1f" />
@@ -138,6 +156,23 @@
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#e8e8e8" />
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#e8e8e8" />
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundDisabled" Color="#6e6e6e" />
+        <SolidColorBrush x:Key="CalendarViewBackground" Color="#252526" />
+        <SolidColorBrush x:Key="CalendarViewBorderBrush" Color="#252526" />
+        <SolidColorBrush x:Key="CalendarViewForeground" Color="#e8e8e8" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemForeground" Color="#e8e8e8" />
+        <SolidColorBrush x:Key="CalendarViewOutOfScopeBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewOutOfScopeForeground" Color="#6b6b6b" />
+        <SolidColorBrush x:Key="CalendarViewHoverBorderBrush" Color="#1c7bd0" />
+        <SolidColorBrush x:Key="CalendarViewPressedBorderBrush" Color="#4fa3f7" />
+        <SolidColorBrush x:Key="CalendarViewSelectedBorderBrush" Color="#4fa3f7" />
+        <SolidColorBrush x:Key="CalendarViewSelectedHoverBorderBrush" Color="#4fa3f7" />
+        <SolidColorBrush x:Key="CalendarViewSelectedPressedBorderBrush" Color="#7dbcff" />
+        <SolidColorBrush x:Key="CalendarViewTodayForeground" Color="#ffffff" />
+        <SolidColorBrush x:Key="CalendarViewNavigationButtonBorderBrushPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemRevealBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarViewCalendarItemRevealBorderBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CalendarDay" Color="#2a3a4a" />
+        <SolidColorBrush x:Key="CalendarToday" Color="#1c7bd0" />
       </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <CornerRadius x:Key="ControlCornerRadius">0</CornerRadius>
@@ -246,4 +281,13 @@
   <Style Selector="DataGridColumnHeader"><Setter Property="FontSize" Value="13" /><Setter Property="FontWeight" Value="Normal" /><Setter Property="Padding" Value="8,0" /><Setter Property="MinHeight" Value="27" /><Setter Property="SeparatorBrush" Value="{DynamicResource GridLine}" /><Setter Property="Foreground" Value="{DynamicResource Text}" /></Style>
   <Style Selector="DataGridCell"><Setter Property="FontSize" Value="13" /><Setter Property="MinHeight" Value="24" /><Setter Property="Padding" Value="0" /></Style>
   <Style Selector="DataGridCell /template/ Rectangle#CurrencyVisual, DataGridCell /template/ Grid#FocusVisual"><Setter Property="IsVisible" Value="False" /></Style>
+  <!-- calendar: rounded day cells with a little air, today in the accent colour, a soft hover -->
+  <Style Selector="Calendar"><Setter Property="CornerRadius" Value="6" /><Setter Property="Background" Value="{DynamicResource Panel}" /></Style>
+  <Style Selector="CalendarItem"><Setter Property="CornerRadius" Value="6" /><Setter Property="Background" Value="{DynamicResource Panel}" /></Style>
+  <Style Selector="CalendarDayButton"><Setter Property="CornerRadius" Value="4" /><Setter Property="Margin" Value="1" /><Setter Property="FontSize" Value="13" /><Setter Property="MinWidth" Value="34" /><Setter Property="MinHeight" Value="30" /></Style>
+  <Style Selector="CalendarDayButton:pointerover"><Setter Property="Background" Value="{DynamicResource CalendarDay}" /></Style>
+  <Style Selector="CalendarDayButton:today"><Setter Property="Background" Value="{DynamicResource CalendarToday}" /><Setter Property="Foreground" Value="#ffffff" /><Setter Property="FontWeight" Value="SemiBold" /></Style>
+  <Style Selector="CalendarDayButton:inactive"><Setter Property="Background" Value="Transparent" /></Style>
+  <Style Selector="CalendarButton"><Setter Property="CornerRadius" Value="4" /><Setter Property="FontSize" Value="13" /></Style>
+  <Style Selector="CalendarButton:pointerover"><Setter Property="Background" Value="{DynamicResource CalendarDay}" /></Style>
 </Styles>

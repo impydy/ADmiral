@@ -53,7 +53,8 @@ public enum BackgroundLoops
     Logins = 4,
     Printers = 8,
     Choco = 16,
-    All = Ping | AppUpdate | Logins | Printers | Choco,
+    Schedules = 32,
+    All = Ping | AppUpdate | Logins | Printers | Choco | Schedules,
 }
 
 public sealed partial class AdmiralService : IDisposable
@@ -67,6 +68,7 @@ public sealed partial class AdmiralService : IDisposable
         ["ldap"] = ["server", "port", "use_ssl", "auth", "user"],
         ["winrm"] = ["user", "transport", "use_https"],
         ["proxy"] = ["url", "pac", "user"],
+        ["mail"] = ["host", "port", "security", "user"],
     };
 
     private readonly bool _applyProcessSettings;
@@ -200,6 +202,7 @@ public sealed partial class AdmiralService : IDisposable
         if (loops.HasFlag(BackgroundLoops.Logins)) Spawn("admiral-logins", ct => LoginsLoop(ct));
         if (loops.HasFlag(BackgroundLoops.Printers)) Spawn("admiral-printers", ct => PrinterDailyLoop(ct));
         if (loops.HasFlag(BackgroundLoops.Choco)) Spawn("admiral-choco", ct => ChocoLoop(ct));
+        if (loops.HasFlag(BackgroundLoops.Schedules)) Spawn("admiral-schedules", ct => ScheduleLoop(ct));
     }
 
     /// <summary>Stop the background loops and close the database.</summary>
@@ -364,6 +367,8 @@ public sealed partial class AdmiralService : IDisposable
         c["items"] = items;
         c["apps"] = items.GetValueOrDefault("apps")?.Select(a => Str(a["name"])).ToList() ?? [];
         c["bitlocker_keys"] = Store.BitlockerKeyList(guid);              // which keys are stored - never the key
+        c["hardware"] = Lifecycle.Assess(c["inventory"] as JsonObject, items, c.GetValueOrDefault("purchase_date") as string,
+                                         c.GetValueOrDefault("warranty_end") as string, Settings.Lifecycle, DateTimeOffset.UtcNow);
         var comps = Computers(withApps: true);
         c["fleets"] = Store.Fleets().Where(f => Resolve(f, comps).Any(m => (string)m["guid"]! == guid))
                            .Select(f => new Row { ["id"] = f["id"], ["name"] = f["name"] }).ToList();
@@ -1148,6 +1153,8 @@ public sealed partial class AdmiralService : IDisposable
         var bad = ((List<Row>)d["targets"]!).Where(t => t["outcome"] as string is "failed" or "unreachable" or "cancelled")
             .Select(t => (string)t["guid"]!).ToList();
         if (bad.Count == 0) throw new ArgumentException(T("err.dep_no_failed"));
+        if ((string?)d["kind"] == "uninstall")
+            return StartUninstall((string)d["package_id"]!, bad, d["args"] as string ?? "", retryOf: depId);
         if ((string?)d["kind"] == "chain")
         {
             // a repeat runs the same steps as the original: refused when the package's chain was changed since
@@ -1436,19 +1443,22 @@ public sealed partial class AdmiralService : IDisposable
     /// for a secret file the SHA-256 of the encrypted copy on disk (<paramref name="Stored"/>).</summary>
     private sealed record ChainFile(string Local, string Sha, string? Kb, string? OsBuild, string? Stored = null);
 
-    private Row StartChainRun(PackageLibrary lib, PackageManifest data, PackageEntry pkg, List<PackageStep> steps, IReadOnlyList<string> names,
-                              int? timeoutSeconds, long? retryOf, string? single)
+    /// <summary>How a deployment that is not a package chain is recorded (kind, file and args columns, first log line).</summary>
+    private sealed record DeploymentRecord(string Kind, string File, string Args, string What);
+
+    private Row StartChainRun(PackageLibrary? lib, PackageManifest? data, PackageEntry pkg, List<PackageStep> steps, IReadOnlyList<string> names,
+                              int? timeoutSeconds, long? retryOf, string? single, DeploymentRecord? record = null)
     {
         var timeout = timeoutSeconds is > 0 ? timeoutSeconds.Value : Settings.Deploy.TimeoutMinutes * 60;
         // every file the chain sends: present now; unchanged is checked in the job, before anything is sent
         var files = new Dictionary<string, ChainFile>();
         foreach (var s in steps.Where(s => s.File is not null))
         {
-            var rec = Chain.FindFile(pkg, data.Packages, s.File)!;
+            var rec = Chain.FindFile(pkg, data!.Packages, s.File)!;
             var owner = data.Packages.FirstOrDefault(p => p.Files.Contains(rec)) ?? pkg;
-            var local = Pkg(() => lib.File(rec.Path));
+            var local = Pkg(() => lib!.File(rec.Path));
             if (!File.Exists(local)) throw new ArgumentException(T("err.dep_hash", ("file", rec.Path)));
-            if (rec.Kind == "secret" && lib.Protector is null && !IsDemo) throw new ArgumentException(T("err.pkg_secret_os", ("file", rec.Path)));
+            if (rec.Kind == "secret" && lib!.Protector is null && !IsDemo) throw new ArgumentException(T("err.pkg_secret_os", ("file", rec.Path)));
             files[rec.Path] = new ChainFile(local, rec.Sha256, owner.Kind == "winupdate" ? owner.Kb : null, owner.Kind == "winupdate" ? owner.OsBuild : null,
                                             rec.Kind == "secret" ? rec.StoredSha256 ?? "" : null);
         }
@@ -1462,10 +1472,12 @@ public sealed partial class AdmiralService : IDisposable
         var wu = steps.Any(s => s.Type == "install" && WinUpdate.IsUpdateFile(s.File));
         var dep = single is not null
             ? Store.CreateDeployment(pkg.Id, pkg.Name, pkg.Version, single, "msu", "", targets)
+            : record is not null
+            ? Store.CreateDeployment(pkg.Id, pkg.Name, pkg.Version, record.File, record.Kind, record.Args, targets)
             : Store.CreateDeployment(pkg.Id, pkg.Name, pkg.Version, "", "chain", string.Join(" → ", steps.Select(s => s.Type)), targets);
         Store.Log("deploy", T("log.dep_start", ("id", dep), ("pkg", pkg.Id), ("n", targets.Count)));
         void Ev(string msg) => Store.AddDeploymentEvent(dep, msg);
-        Ev($"Deployment #{dep} started" + (single is not null ? " (Windows update)" : $" (chain of {steps.Count} steps)")
+        Ev($"Deployment #{dep} started" + (single is not null ? " (Windows update)" : record is not null ? $" ({record.What})" : $" (chain of {steps.Count} steps)")
            + (retryOf is { } r ? $" (repeat of #{r}, failed / cancelled computers only)" : ""));
         Ev($"Package: {(pkg.Name.Length > 0 ? pkg.Name : pkg.Id)} ({pkg.Id}) version {(pkg.Version.Length > 0 ? pkg.Version : "-")}"
            + (pkg.Kind == "winupdate" ? $", Windows build {pkg.OsBuild}" : ""));
@@ -1474,7 +1486,7 @@ public sealed partial class AdmiralService : IDisposable
                                             + (f.Kb is not null ? $", {f.Kb} for {f.OsBuild}" : "")
                                             + (f.Stored is not null ? ", secret: stored encrypted, decrypted only to send it, over an encrypted SMB connection only" : ""));
         Ev($"Timeout per step: {timeout} s" + (wu ? $" (a Windows update step: at least {WinUpdate.MinTimeoutSeconds} s)" : ""));
-        if (single is null) Ev(ChainFingerprintPrefix + ChainFingerprint(steps));
+        if (single is null && record is null) Ev(ChainFingerprintPrefix + ChainFingerprint(steps));
         Ev($"Targets ({targets.Count}): " + string.Join(", ", targets.Select(t => t.Item2)));
         if (refused.Count > 0)
             Ev($"Skipped ({refused.Count}, received from a sync peer and not yet confirmed by this instance's AD sync): " + string.Join(", ", refused));
@@ -1582,7 +1594,7 @@ public sealed partial class AdmiralService : IDisposable
         void DemoSleep(double s) { if (DemoDelayScale > 0) Thread.Sleep(TimeSpan.FromSeconds(s * DemoDelayScale)); }
 
         // the remote steps as a demo: same steps and timing feel, no network
-        RemoteRunResult DemoRemote(PackageStep s, Action<string, int?> onStep)
+        RemoteRunResult DemoRemote(string host, PackageStep s, Action<string, int?> onStep)
         {
             onStep("connecting", null); DemoSleep(0.3);
             if (s.File is not null) for (var pct = 0; pct <= 100; pct += 25) { onStep("copying", pct); DemoSleep(0.1); }
@@ -1594,6 +1606,8 @@ public sealed partial class AdmiralService : IDisposable
                 "delete" => new RemoteRunResult(0, "", $"Deleted {s.Path}", 0),
                 "reboot" or "shutdown" => new RemoteRunResult(0, "", "", 0),
                 "message" => new RemoteRunResult(0, "", "demo: shown in 1 session(s)", 0),
+                "uninstall" => host.Length % 5 == 0 ? new RemoteRunResult(0, "", "Not installed: nothing to remove", 0)
+                    : new RemoteRunResult(0, "", $"{s.Path}: msiexec /x {{demo}} /qn /norestart\n  exit code 0", 4),
                 _ => new RemoteRunResult(0, "", $"demo: {s.Type} ran ({(s.Script ?? "").Split('\n').Length} line(s))", 1),
             };
         }
@@ -1627,7 +1641,7 @@ public sealed partial class AdmiralService : IDisposable
 
         RemoteRunResult Remote(string host, PackageStep s, Action<string, int?> onStep)
         {
-            if (IsDemo) return DemoRemote(s, onStep);
+            if (IsDemo) return DemoRemote(host, s, onStep);
             switch (s.Type)
             {
                 case "copy":
@@ -1658,6 +1672,9 @@ public sealed partial class AdmiralService : IDisposable
                 case "cmd":
                     return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-user.cmd", Bytes: Chain.CmdFileBytes(s.Script!))],
                         (p, run, o, tmp) => Chain.ScriptRunner("cmd", p["-user.cmd"], run, o, tmp), onStep, timeout);
+                case "uninstall":
+                    return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-names.txt", Bytes: Chain.NamesFileBytes((s.Text ?? "").Split('\n')))],
+                        (p, run, o, tmp) => Chain.UninstallScript(p["-names.txt"], s.Args ?? "", run, o, tmp), onStep, timeout);
                 case "message":
                     return Chain.RunRemote(host, creds!, col, [new Chain.Payload("-user.txt", Bytes: Chain.MessageFileBytes(s.Text!))],
                         (p, run, o, tmp) => Chain.MessageScript(p["-user.txt"], s.Seconds ?? Chain.DefaultMessageSeconds, run, o, tmp), onStep, timeout);
@@ -1807,6 +1824,12 @@ public sealed partial class AdmiralService : IDisposable
                                 Ev($"Result: exit code {res.ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "None"}"
                                    + (res.Error.Length > 0 ? $", error: {res.Error}" : ""), guid);
                                 if (res.Output.Length > 0) Ev("Output:\n" + Cap(res.Output, 20000), guid);
+                                if (s.Type == "uninstall" && res.Error.Length == 0 && res.ExitCode is { } uc && Deploy.RebootCodes.Contains(uc))
+                                {
+                                    needReboot = true;
+                                    break;
+                                }
+                                if (s.Type == "uninstall" && res.ExitCode is 0 && res.Output.StartsWith("Not installed", StringComparison.Ordinal)) alreadyCurrent++;
                                 if (res.Error.Length > 0 || res.ExitCode is not 0)
                                 {
                                     fail = $"{s.Type} failed (exit code {res.ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "None"})" + (res.Error.Length > 0 ? $": {res.Error}" : "");

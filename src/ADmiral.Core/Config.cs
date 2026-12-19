@@ -198,6 +198,35 @@ public sealed class MessageSettings
     [JsonPropertyName("history_keep")] public int HistoryKeep { get; set; } = 50;
 }
 
+/// <summary>When hardware counts as due for replacement and what to warn about early.</summary>
+public sealed class LifecycleSettings
+{
+    /// <summary>a computer older than this (purchase date, or else its BIOS date) is due for replacement</summary>
+    [JsonPropertyName("replace_years")] public int ReplaceYears { get; set; } = 5;
+    /// <summary>warn this many days before the warranty ends</summary>
+    [JsonPropertyName("warranty_warn_days")] public int WarrantyWarnDays { get; set; } = 60;
+    /// <summary>warn this many days before a machine certificate (with a private key) expires</summary>
+    [JsonPropertyName("cert_warn_days")] public int CertWarnDays { get; set; } = 30;
+    /// <summary>a battery holding less than this share of its design capacity needs replacing</summary>
+    [JsonPropertyName("battery_min_percent")] public int BatteryMinPercent { get; set; } = 60;
+}
+
+/// <summary>The mail server scheduled reports are sent through.</summary>
+public sealed class MailSettings
+{
+    /// <summary>SMTP server; empty = no mail (scheduled reports cannot be sent)</summary>
+    [JsonPropertyName("host")] public string Host { get; set; } = "";
+    [JsonPropertyName("port")] public int Port { get; set; } = 587;
+    /// <summary>starttls (TLS after connecting, port 587) | none (only on a trusted relay without an account)</summary>
+    [JsonPropertyName("security")] public string Security { get; set; } = "starttls";
+    /// <summary>the sender address</summary>
+    [JsonPropertyName("from")] public string From { get; set; } = "";
+    /// <summary>empty = no authentication (an internal relay)</summary>
+    [JsonPropertyName("user")] public string User { get; set; } = "";
+    /// <summary>kept in the encrypted secret store, never in admiral.toml</summary>
+    [JsonPropertyName("password")] public string Password { get; set; } = "";
+}
+
 public sealed class Settings
 {
     /// <summary>ldap (Active Directory, default) | demo</summary>
@@ -226,6 +255,8 @@ public sealed class Settings
     [JsonPropertyName("packages")] public PackagesSettings Packages { get; set; } = new();
     [JsonPropertyName("deploy")] public DeploySettings Deploy { get; set; } = new();
     [JsonPropertyName("messages")] public MessageSettings Messages { get; set; } = new();
+    [JsonPropertyName("lifecycle")] public LifecycleSettings Lifecycle { get; set; } = new();
+    [JsonPropertyName("mail")] public MailSettings Mail { get; set; } = new();
 }
 
 /// <summary>One setting of a settings object: its snake_case name and the CLR property behind it.</summary>
@@ -248,7 +279,7 @@ public static class Config
     /// <summary>section -> the setting that is a secret (kept in the encrypted store, never in admiral.toml).</summary>
     public static readonly IReadOnlyDictionary<string, string> SecretFields = new Dictionary<string, string>
     {
-        ["ldap"] = "password", ["winrm"] = "password", ["proxy"] = "password", ["vulns"] = "api_key",
+        ["ldap"] = "password", ["winrm"] = "password", ["proxy"] = "password", ["vulns"] = "api_key", ["mail"] = "password",
     };
 
     /// <summary>Fields the settings screen may change, per section ("" = top level). Passwords are handled separately.</summary>
@@ -269,6 +300,8 @@ public static class Config
         ["packages"] = ["folder", "choco_enabled", "choco_check_hours"],
         ["deploy"] = ["timeout_minutes"],
         ["messages"] = ["history_keep"],
+        ["lifecycle"] = ["replace_years", "warranty_warn_days", "cert_warn_days", "battery_min_percent"],
+        ["mail"] = ["host", "port", "security", "from", "user"],
     };
 
     /// <summary>Section name -> settings class.</summary>
@@ -278,7 +311,8 @@ public static class Config
         ["scan"] = typeof(ScanSettings), ["retry"] = typeof(RetrySettings), ["proxy"] = typeof(ProxySettings),
         ["updates"] = typeof(UpdatesSettings), ["appupdate"] = typeof(AppUpdateSettings), ["logins"] = typeof(LoginSettings),
         ["filecollect"] = typeof(OfflineSettings), ["vulns"] = typeof(VulnSettings), ["packages"] = typeof(PackagesSettings),
-        ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings),
+        ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings), ["lifecycle"] = typeof(LifecycleSettings),
+        ["mail"] = typeof(MailSettings),
     };
 
     internal static readonly HashSet<Type> SectionTypes = [.. Sections.Values];
@@ -507,6 +541,16 @@ public static class Config
         Check(settings.Logins.IntervalMinutes is >= 1 and <= 1440, "logins.interval_minutes must be between 1 and 1440");
         Check(settings.Logins.RetentionDays is >= 1 and <= 3650, "logins.retention_days must be between 1 and 3650");
         Check(settings.StaleDays >= 1, "stale_days must be at least 1");
+        Check(settings.Lifecycle.ReplaceYears is >= 1 and <= 30, "lifecycle.replace_years must be between 1 and 30");
+        Check(settings.Lifecycle.WarrantyWarnDays is >= 0 and <= 365, "lifecycle.warranty_warn_days must be between 0 and 365");
+        Check(settings.Lifecycle.CertWarnDays is >= 0 and <= 365, "lifecycle.cert_warn_days must be between 0 and 365");
+        Check(settings.Lifecycle.BatteryMinPercent is >= 1 and <= 100, "lifecycle.battery_min_percent must be between 1 and 100");
+        Check(settings.Mail.Port is > 0 and < 65536, "mail.port must be between 1 and 65535");
+        Check(settings.Mail.Security is "starttls" or "none", "mail.security must be 'starttls' or 'none'");
+        Check(settings.Mail.Host.Length == 0 || Reports.ValidAddress(settings.Mail.From), "mail.from must be an e-mail address");
+        // the account's password never travels in clear text
+        Check(!(settings.Mail.Security == "none" && settings.Mail.User.Length > 0),
+              "mail.security = 'none' sends the mail account's password in clear text: use starttls");
     }
 
     public const string ExampleConfig = """
@@ -634,6 +678,22 @@ public static class Config
         interval_minutes = 30
         offline = true
         failed = true
+
+        [lifecycle]
+        # Hardware page: a computer older than this (purchase date, or else its BIOS date) is due for replacement.
+        replace_years = 5
+        warranty_warn_days = 60  # warn this long before the warranty ends
+        cert_warn_days = 30      # warn this long before a machine certificate expires
+        battery_min_percent = 60 # a battery holding less than this share of its design capacity is worn out
+
+        [mail]
+        # The mail server scheduled reports are sent through (Schedules page > Reports). Empty host = no mail.
+        # The password is saved encrypted (ADMIRAL_MAIL_PASSWORD also works); "none" is only for a relay without an account.
+        host = ""
+        port = 587
+        security = "starttls"
+        from = ""
+        user = ""
 
         """;
 }

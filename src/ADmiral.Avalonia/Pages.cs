@@ -39,6 +39,9 @@ internal sealed partial class MainWindow
             "vulns" => VulnsPage(),
             "winupdates" => WinUpdatesPage(),
             "deployments" => DeploymentsPage(),
+            "schedules" => SchedulesPage(),
+            "reports" => ReportsPage(),
+            "hardware" => HardwarePage(),
             "chains" => ChainsPage(),
             "packages" => PackagesPage(),
             "remote" => RemotePage(),
@@ -229,6 +232,9 @@ internal sealed partial class MainWindow
             buttons.AddRange([Ui.Btn(T("page.edit"), EditCollection, "edit"), Ui.Btn(T("page.export"), ExportDialog, "export"), Ui.Btn(T("page.group"), GroupCompareDialog, "group")]);
         else
             buttons.AddRange([Ui.Btn(T("page.view_details"), OpenSelected, "details"), Ui.Btn(T("page.export"), ExportDialog, "export")]);
+        var savedBtn = new Button { Content = Ui.Row(6, Ui.Icon("filter"), Ui.Text(T("ss.btn"))) };
+        savedBtn.Click += (_, _) => SavedMenu(savedBtn);
+        buttons.Add(savedBtn);
         buttons.Add(_pageFilter);
 
         var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };

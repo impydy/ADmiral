@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Headless;
 using Avalonia.VisualTree;
+using static ADmiral.Ui.Strings;
 
 namespace ADmiral.Avalonia.Tests;
 
@@ -27,7 +28,7 @@ public sealed partial class WindowTests
     private static void Check(MainWindow w, string shot)
     {
         Shot(w, shot);
-        var raw = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").Where(t => RawKeyRe().IsMatch(t) && t.Split('.')[0] is not ("contoso" or "www")).Distinct().ToList();
+        var raw = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").Where(t => RawKeyRe().IsMatch(t) && t.Split('.')[0] is not ("contoso" or "www" or "smtp")).Distinct().ToList();
         Assert.True(raw.Count == 0, shot + ": " + string.Join(", ", raw));
     }
 
@@ -89,6 +90,18 @@ public sealed partial class WindowTests
         await Settle();
         Check(w, "activity-dark");
         App.ApplyTheme("light");
+
+        // a one-row list in a dialog: the horizontal scroll bar must not cover the row
+        var wide = new Table<JsonObject>([.. Enumerable.Range(0, 12).Select(i => new Col<JsonObject>("column " + i, _ => new string('x', 40)))]);
+        wide.View.MaxHeight = 400;
+        wide.Show([new JsonObject()]);
+        var one = w.Dialog("one row", wide.View, width: 500);
+        await Settle(300);
+        Shot(w, "one-row");
+        var row = wide.View.GetVisualDescendants().OfType<DataGridRow>().Single();
+        var bar = wide.View.GetVisualDescendants().OfType<global::Avalonia.Controls.Primitives.ScrollBar>().First(b => b.Orientation == global::Avalonia.Layout.Orientation.Horizontal && b.IsEffectivelyVisible);
+        Assert.True(row.TranslatePoint(new Point(0, row.Bounds.Height), w)!.Value.Y <= bar.TranslatePoint(default, w)!.Value.Y + 0.5);
+        one.Close();
     });
 
     [Fact]
@@ -349,6 +362,133 @@ public sealed partial class WindowTests
         Assert.Equal(guids.Order(), d.Kids("targets").Select(x => x.S("guid")).Order());
         Assert.Equal(4, Items(w, 1).Count);
         Check(w, "deployments");
+    });
+
+    [Fact]
+    public Task HardwareSchedulesAndUninstallPagesWork() => Run(async w =>
+    {
+        await Open(w, "hardware");
+        Assert.Equal(_service.HardwareReport().Count, Items(w).Count);
+        w.OpenComputer(((JsonObject)Items(w)[0]).S("guid"));
+        await Settle(500);
+        await Cats(w, "hw-computer");
+        Escape(w);
+        await Settle();
+
+        await Open(w, "schedules", "schedules-empty");
+        AddInstaller();
+        var guids = _service.Computers().Take(2).Select(c => (string)c["guid"]!).ToList();
+        var path = J.Obj(_service.PackagesStatus()).Kids("packages").First(p => p.S("id") == "Manual.7-Zip").Kids("files")[0].S("path");
+        await w.ScheduleDialog(null, new MainWindow.SchedulePrefill("install", "Manual.7-Zip", path, guids, []));
+        await Settle();
+        Check(w, "schedule-dialog");
+        await ClickText(w, "d.save", last: true);
+        await Settle(800);
+        var s = Assert.Single(_service.ScheduleList());
+        Assert.Equal("install", s["action"]);
+        Assert.Equal("weekly", s["repeat"]);
+        Assert.Equal(guids.Order(), ((List<string>)s["computers"]!).Order());
+        Assert.NotNull(s["next_run"]);
+        Assert.Single(Items(w));
+        Check(w, "schedules");
+
+        await Open(w, "software");
+        var program = (JsonObject)Items(w).OrderByDescending(r => ((JsonObject)r).Num("devices")).First();
+        w.UninstallDialog(J.Obj(_service.SoftwareDetail(program.S("key"))), () => { });
+        await Settle(500);
+        Check(w, "uninstall-dialog");
+        Assert.Empty(_service.Store.Deployments());
+        Escape(w);
+    });
+
+    [Fact]
+    public Task TheCalendarIsDrawnInBothThemes() => Run(async w =>
+    {
+        foreach (var theme in new[] { "light", "dark" })
+        {
+            App.ApplyTheme(theme);
+            var cal = new Calendar { DisplayDate = new DateTime(2026, 12, 1), SelectedDate = new DateTime(2026, 12, 1) };
+            var layer = w.Dialog("calendar", cal, width: 340);
+            await Settle(300);
+            Shot(w, "calendar-" + theme);
+            Assert.True(cal.Bounds.Height > 200);
+            layer.Close();
+        }
+        App.ApplyTheme("light");
+    });
+
+    [Fact]
+    public Task QuickSearchAndSavedSearchesOpenWhatTheyFind() => Run(async w =>
+    {
+        var pc = w.State.Computers.First(c => c.Inv is not null);
+        w.KeyPress(Key.K, RawInputModifiers.Control, PhysicalKey.K, null);
+        await Settle(800);                                            // users, software and printers are read in the background
+        var box = w.GetVisualDescendants().OfType<TextBox>().Last(t => t.IsEffectivelyVisible);
+        Check(w, "quick-search-empty");
+        box.Text = pc.Name;
+        await Settle(200);
+        Check(w, "quick-search");
+        Assert.Contains(w.SearchHits(pc.Name, MainWindow.SearchSources.None), h => h.Title == pc.Name);
+        Assert.Contains(w.SearchHits("7-zip", new([], J.List(_service.SoftwareList()), [])), h => h.Icon == "apps");
+        Assert.Contains(w.SearchHits(T("nav.hardware"), MainWindow.SearchSources.None), h => h.Title == T("nav.hardware"));
+        box.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter, Source = box });
+        await Settle(600);
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.StartsWith(pc.Name + " – ", StringComparison.Ordinal) == true);
+        Escape(w);
+        await Settle();
+
+        w.Go("os:" + w.State.Computers.First(c => c.S("os").Length > 0).S("os"));
+        await Settle();
+        w.GetVisualDescendants().OfType<TextBox>().Single(t => t.PlaceholderText == T("page.filter")).Text = "APP";
+        await Settle(300);
+        w.SaveSearchDialog();
+        await Settle();
+        Check(w, "save-search");
+        await ClickText(w, "d.save", last: true);
+        var saved = Assert.Single(w.SavedSearches);
+        Assert.Equal("APP", saved.Filter);
+        w.Go("all");
+        await Settle();
+        w.ApplySaved(saved);
+        await Settle(400);
+        Assert.Equal(saved.Node, w.State.Node);
+        Assert.Equal("APP", w.State.Filter);
+        Assert.All(Items(w).Cast<Comp>(), c => Assert.Contains("APP", c.Name + c.S("ip") + c.S("os") + c.I("model") + c.Ou + c.S("description"), StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(w.SearchHits("", MainWindow.SearchSources.None), h => h.Title == saved.Name);
+        w.SavedSearches = [];
+    });
+
+    [Fact]
+    public Task ReportsAreScheduledAndTheMailSettingsShow() => Run(async w =>
+    {
+        await Open(w, "reports", "reports-empty");
+        w.ReportDialog(null);
+        await Settle();
+        Check(w, "report-dialog");
+        var to = w.GetVisualDescendants().OfType<TextBox>().Single(t => t.AcceptsReturn && t.IsEffectivelyVisible);
+        to.Text = "it@contoso.local, boss@contoso.local";
+        await ClickText(w, "d.save", last: true);
+        await Settle(600);
+        var s = Assert.Single(_service.ReportScheduleList());
+        Assert.Equal(["it@contoso.local", "boss@contoso.local"], s.Recipients);
+        Assert.Equal("computers", s.Report);
+        Assert.NotNull(s.NextRun);
+        Assert.Single(Items(w));
+        Assert.True(Shows(w, "it@contoso.local, boss@contoso.local"));
+        Check(w, "reports");
+        w.ReportDialog(null, downloadOnly: true);
+        await Settle();
+        Check(w, "report-download");
+        Escape(w);
+        _service.DeleteReportSchedule(s.Id);
+
+        w.SetSection("settings");
+        await Settle(500);
+        w.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("snav") && b.Child is TextBlock t && t.Text == T("s.mail")).Focus();
+        w.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        await Settle();
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == T("s.mail_host"));
+        Check(w, "settings-mail");
     });
 
     [Fact]

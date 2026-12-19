@@ -142,7 +142,7 @@ public static partial class Collector
     public static readonly IReadOnlyList<string> ListKinds = Db.ListKinds;
 
     /// <summary>The inventory sections in run order.</summary>
-    public static readonly IReadOnlyList<string> SectionNames = ["general", "hardware", "apps", "services", "logons"];
+    public static readonly IReadOnlyList<string> SectionNames = ["general", "hardware", "apps", "services", "logons", "health"];
 
     public static readonly IReadOnlyDictionary<int, string> Chassis = new Dictionary<int, string>
     {
@@ -275,6 +275,7 @@ $r.product_version = $csp.Version
 $r.serial = $bios.SerialNumber
 $r.bios_version = $bios.SMBIOSBIOSVersion
 $r.bios_manufacturer = $bios.Manufacturer
+$r.bios_date = D $bios.ReleaseDate
 $r.bios_asset_tag = $enc.SMBIOSAssetTag
 $r.chassis_type = @($enc.ChassisTypes)[0]
 $r.cpu = ($cpu | Select-Object -First 1).Name.Trim()
@@ -404,6 +405,49 @@ $oth = @($prof.Values | Where-Object { -not $seenSid.ContainsKey([string]$_.SID)
 $r.user_accounts = @($loc + $oth)
 """";
 
+    /// <summary>Hardware health and what starts by itself: the physical disks as Windows Storage reports them (with wear,
+    /// temperature and power-on hours where the drive tells them), the batteries' design and full-charge capacity, the
+    /// startup commands, the scheduled tasks outside \Microsoft\ and the machine certificates with their expiry.</summary>
+    private const string PsHealth = """"
+$pd = @(Get-PhysicalDisk)
+$r.physical_disks = @($pd | ForEach-Object {
+  $c = $null; try { $c = $_ | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
+  [ordered]@{ name = [string]$_.FriendlyName; serial = ([string]$_.SerialNumber).Trim(); media = [string]$_.MediaType; bus = [string]$_.BusType;
+    health = [string]$_.HealthStatus; status = (@($_.OperationalStatus) -join ', '); size_gb = [math]::Round($_.Size / 1GB, 1); firmware = [string]$_.FirmwareVersion;
+    wear = $(if ($c) { $c.Wear } else { $null }); temperature = $(if ($c) { $c.Temperature } else { $null });
+    power_on_hours = $(if ($c) { $c.PowerOnHours } else { $null }); read_errors = $(if ($c) { $c.ReadErrorsUncorrected } else { $null }) } })
+if (-not $pd.Count) {
+  # no Storage module (Windows 7): the disk drives' own status ("Pred Fail" = the drive predicts its failure)
+  $r.physical_disks = @(Get-CimInstance Win32_DiskDrive | ForEach-Object {
+    [ordered]@{ name = [string]$_.Model; serial = ([string]$_.SerialNumber).Trim(); media = [string]$_.MediaType; bus = [string]$_.InterfaceType;
+      health = $(switch ([string]$_.Status) { 'OK' { 'Healthy' } 'Pred Fail' { 'Warning' } default { [string]$_.Status } }); status = [string]$_.Status;
+      size_gb = [math]::Round($_.Size / 1GB, 1); firmware = [string]$_.FirmwareRevision; wear = $null; temperature = $null; power_on_hours = $null; read_errors = $null } })
+}
+$bs = @(Get-CimInstance -Namespace root\wmi BatteryStaticData)
+$bf = @(Get-CimInstance -Namespace root\wmi BatteryFullChargedCapacity)
+$bn = @(Get-CimInstance -Namespace root\wmi BatteryCycleCount)
+$r.batteries = @($bs | ForEach-Object {
+  $id = [string]$_.InstanceName
+  $f = $bf | Where-Object { [string]$_.InstanceName -eq $id } | Select-Object -First 1
+  $n = $bn | Where-Object { [string]$_.InstanceName -eq $id } | Select-Object -First 1
+  [ordered]@{ name = [string]$_.DeviceName; manufacturer = [string]$_.ManufactureName; serial = ([string]$_.SerialNumber).Trim();
+    design_mwh = $_.DesignedCapacity; full_mwh = $(if ($f) { $f.FullChargedCapacity } else { $null }); cycles = $(if ($n) { $n.CycleCount } else { $null }) } })
+$r.startup = @(Get-CimInstance Win32_StartupCommand | ForEach-Object {
+  [ordered]@{ name = [string]$_.Name; command = [string]$_.Command; location = [string]$_.Location; user = [string]$_.User } })
+$r.tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | Select-Object -First 500 | ForEach-Object {
+  $i = $null; try { $i = $_ | Get-ScheduledTaskInfo -ErrorAction Stop } catch {}
+  $a = @($_.Actions | ForEach-Object { (([string]$_.Execute) + ' ' + ([string]$_.Arguments)).Trim() } | Where-Object { $_ }) -join ' | '
+  [ordered]@{ name = [string]$_.TaskName; path = [string]$_.TaskPath; state = [string]$_.State; author = [string]$_.Author;
+    run_as = [string]$_.Principal.UserId; highest = ([string]$_.Principal.RunLevel -eq 'Highest'); action = $a;
+    last_run = $(if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { D $i.LastRunTime } else { $null });
+    next_run = $(if ($i -and $i.NextRunTime) { D $i.NextRunTime } else { $null }); last_result = $(if ($i) { $i.LastTaskResult } else { $null }) } })
+$r.certificates = @(foreach ($st in @('My', 'Remote Desktop', 'WebHosting')) {
+  Get-ChildItem -LiteralPath ('Cert:\LocalMachine\' + $st) | Where-Object { $_.NotAfter } | ForEach-Object {
+    [ordered]@{ store = $st; subject = [string]$_.Subject; issuer = [string]$_.Issuer; name = [string]$_.FriendlyName;
+      not_before = D $_.NotBefore; not_after = D $_.NotAfter; thumbprint = [string]$_.Thumbprint; private_key = [bool]$_.HasPrivateKey;
+      usage = (@($_.EnhancedKeyUsageList | ForEach-Object { [string]$_.FriendlyName }) -join ', '); self_signed = ([string]$_.Subject -eq [string]$_.Issuer) } } })
+"""";
+
     /// <summary>The recovery passwords, encrypted on the computer with ADmiral's RSA public key (OAEP) before they
     /// leave it: neither the result file, the network nor the database ever holds one readable. Only when BitLocker
     /// answered (an empty list then means "no recovery password", and replaces the stored ones).</summary>
@@ -432,6 +476,7 @@ if ($blv.Count) {
         "apps" => PsApps,
         "services" => PsServices,
         "logons" => PsLogons,
+        "health" => PsHealth,
         _ => throw new ArgumentException($"unknown inventory section '{section}'", nameof(section)),
     };
 

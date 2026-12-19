@@ -13,13 +13,19 @@ The UI speaks Hungarian and English.
 ## What it can do
 
 - **Computers** - everything in AD, grouped by OU, with online/offline state, last logon, OS, disks, NICs,
-  installed software, services, local admins and logon history.
+  installed software, services, local admins and logon history. Also what starts by itself (autorun entries and
+  non-Microsoft scheduled tasks) and the machine certificates, with the ones about to expire flagged.
+- **Hardware** - disk health (SMART / wear), battery wear, age (from the purchase date you type in, or a guess from
+  the BIOS date), warranty end, and a list of the machines that are due for replacement.
+- **Search** - press `Ctrl+K` anywhere to jump to a computer, user, program, printer or page. Device searches you
+  use a lot can be saved and reopened from the Devices page.
 - **Collections** - static lists or dynamic ones built from rules ("OS contains Windows 10 and OU is Sales").
   Compare a collection with an AD group (read-only, nothing is written to AD).
 - **Software & vulnerabilities** - what's installed where, matched against known CVEs (NVD + CISA KEV).
 - **Windows updates** - which machines are behind on Microsoft's monthly security releases.
 - **Deployments** - push an `.msi` or `.exe` from your package library to a selection of machines and watch the
-  results come in. Failed ones can be retried with one click.
+  results come in. Failed ones can be retried with one click. Programs can be uninstalled from the Software list too,
+  and both can be scheduled into a maintenance window (once, daily, weekly or monthly).
 - **Packages** - installation chains (install, copy, restart, wait, message the users, scripts ...) built from the
   package library's files, and Windows updates (`.msu`) per Windows build, checked against the Update Catalog.
   Optionally (off by default, Settings > Package library) the programs can be matched to Chocolatey packages, to see
@@ -29,6 +35,8 @@ The UI speaks Hungarian and English.
 - **Offline computers** - machines that can't be reached directly can drop their inventory into a shared folder
   with a small PowerShell script (more in [docs/setup.md](docs/setup.md)).
 - **Exports** - any list to XLSX, and collections as TXT, CSV, JSON, an Ansible inventory or a PowerShell list.
+- **Reports by e-mail** - computers, hardware, software, vulnerabilities or recent deployments as an XLSX or PDF
+  attachment, daily / weekly / monthly, through your own SMTP server (Settings > E-mail).
 
 ADmiral never writes to Active Directory. It only reads.
 

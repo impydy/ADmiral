@@ -346,7 +346,7 @@ public sealed partial class WindowTests : IDisposable
         await Settle();
         Shot(w, "computer");
         var cats = w.GetVisualDescendants().OfType<ListBox>().First(l => l.Classes.Contains("cats"));
-        Assert.Equal(16, cats.ItemCount);
+        Assert.Equal(20, cats.ItemCount);
         for (var i = 0; i < cats.ItemCount; i++)
         {
             cats.SelectedIndex = i;

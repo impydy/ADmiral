@@ -32,6 +32,8 @@ internal static class Program
             DesktopApp.Fail(exc.Message);
             return 2;
         }
+        // scheduled reports as PDF: the drawing library is here, the schedules are in the core (window and service alike)
+        Reports.PdfRenderer = (title, sub, header, rows) => PrintPdf.Render("ADmiral", title, [], sub.Count > 0 ? sub[0] : "", [new PrintContent(header, rows)]);
         if (OperatingSystem.IsWindows())
         {
             // inside the service itself the default stays "no service manager"

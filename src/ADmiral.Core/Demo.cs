@@ -391,8 +391,10 @@ public static class Demo
         localGroups[0]!["member_count"] = admins.Count;
 
         var gateway = string.Join(".", ip.Split('.').Take(3).Append("1"));
+        var (biosDate, physical, batteries, startup, tasks, certs) = DemoHealth(host, name, isServer, size, now);
         var raw = new JsonObject
         {
+            ["bios_date"] = biosDate, ["physical_disks"] = physical, ["batteries"] = batteries, ["startup"] = startup, ["tasks"] = tasks, ["certificates"] = certs,
             ["logons"] = logons,
             ["os_caption"] = $"Microsoft {osName}", ["os_version"] = $"10.0.{buildNo}", ["os_build"] = $"{buildNo}.{rng.Int(1000, 4500)}",
             ["os_display_version"] = release, ["os_service_pack"] = 0, ["os_architecture"] = "64-bit",
@@ -431,6 +433,71 @@ public static class Demo
             ["hotfixes"] = new JsonArray([.. hotfixes]), ["apps"] = apps, ["services"] = services, ["local_admins"] = admins, ["user_accounts"] = accounts, ["local_groups"] = localGroups, ["monitors"] = monitors, ["bitlocker"] = bitlocker, ["bitlocker_keys"] = blKeys,
         };
         return Collector.Normalize(raw);
+    }
+
+    /// <summary>The demo's hardware health: its own random stream (seeded from the host), so the rest of the demo data stays
+    /// as it was. Some machines are old, some disks worn, some batteries tired, some certificates about to expire.</summary>
+    private static (string BiosDate, JsonArray Disks, JsonArray Batteries, JsonArray Startup, JsonArray Tasks, JsonArray Certs) DemoHealth(
+        string host, string name, bool isServer, double sizeGb, DateTimeOffset now)
+    {
+        var rng = new DemoRng((int)((Sha1Int(host + "#health") >> 3) & int.MaxValue));
+        var bios = now.AddDays(-rng.Int(90, 365 * 8));
+        var ssd = !isServer && rng.Next() < 0.85;
+        var wear = ssd ? rng.Weighted([rng.Int(0, 20), rng.Int(20, 70), rng.Int(80, 97)], [0.7, 0.24, 0.06]) : (int?)null;
+        var health = rng.Next() < 0.03 ? "Warning" : rng.Next() < 0.01 ? "Unhealthy" : "Healthy";
+        var disks = new JsonArray
+        {
+            new JsonObject
+            {
+                ["name"] = isServer ? "VMware Virtual NVMe Disk" : ssd ? rng.Choice(["SAMSUNG MZVL2512HCJQ", "KXG60ZNV512G KIOXIA", "WDC PC SN730 SDBQNTY-512G"]) : "ST1000LM035-1RK172",
+                ["serial"] = rng.Letters("ABCDEF0123456789", 16), ["media"] = isServer ? "Unspecified" : ssd ? "SSD" : "HDD", ["bus"] = isServer ? "NVMe" : ssd ? "NVMe" : "SATA",
+                ["health"] = health, ["status"] = health == "Healthy" ? "OK" : "Degraded", ["size_gb"] = Math.Round(sizeGb * 1.0737, 1), ["firmware"] = $"{rng.Int(1, 9)}B2QGXA7",
+                ["wear"] = wear, ["temperature"] = rng.Int(29, 52), ["power_on_hours"] = rng.Int(300, 30000), ["read_errors"] = rng.Next() < 0.04 ? rng.Int(1, 40) : 0,
+            },
+        };
+        var batteries = new JsonArray();
+        if (name.StartsWith("LT-", StringComparison.Ordinal))
+        {
+            var design = rng.Choice([45000, 52000, 57000, 63000]);
+            batteries.Add(new JsonObject
+            {
+                ["name"] = rng.Choice(["5B10W51829", "DELL 7FHHV", "Primary"]), ["manufacturer"] = rng.Choice(["LGC", "SMP", "Celxpert"]),
+                ["serial"] = rng.Int(1000, 99999).ToString(CultureInfo.InvariantCulture),
+                ["design_mwh"] = design, ["full_mwh"] = (int)(design * rng.Weighted([rng.Uniform(0.85, 1.0), rng.Uniform(0.6, 0.85), rng.Uniform(0.35, 0.6)], [0.6, 0.3, 0.1])),
+                ["cycles"] = rng.Int(20, 900),
+            });
+        }
+        var startup = new JsonArray
+        {
+            new JsonObject { ["name"] = "SecurityHealth", ["command"] = "%windir%\\system32\\SecurityHealthSystray.exe", ["location"] = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", ["user"] = "Public" },
+        };
+        if (!isServer)
+        {
+            startup.Add(new JsonObject { ["name"] = "Teams", ["command"] = "\"C:\\Program Files\\WindowsApps\\MSTeams\\ms-teams.exe\" msteams:system-initiated", ["location"] = "HKU\\S-1-5-21-…\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", ["user"] = "CONTOSO\\" + rng.Choice(Users) });
+            if (rng.Next() < 0.3) startup.Add(new JsonObject { ["name"] = "OneDrive", ["command"] = "\"C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe\" /background", ["location"] = "Common Startup", ["user"] = "Public" });
+            if (rng.Next() < 0.05) startup.Add(new JsonObject { ["name"] = "updater", ["command"] = "C:\\Users\\Public\\Libraries\\svch0st.exe -q", ["location"] = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", ["user"] = "Public" });
+        }
+        string Ago(int hours) => Db.FormatUtc(now.AddHours(-hours));
+        var tasks = new JsonArray
+        {
+            new JsonObject { ["name"] = "GoogleUpdateTaskMachineCore", ["path"] = "\\", ["state"] = "Ready", ["author"] = "", ["run_as"] = "SYSTEM", ["highest"] = true,
+                ["action"] = "C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe /c", ["last_run"] = Ago(rng.Int(1, 30)), ["next_run"] = Db.FormatUtc(now.AddHours(rng.Int(1, 24))), ["last_result"] = 0 },
+            new JsonObject { ["name"] = "Adobe Acrobat Update Task", ["path"] = "\\", ["state"] = "Ready", ["author"] = "Adobe Systems Incorporated", ["run_as"] = "INTERACTIVE", ["highest"] = false,
+                ["action"] = "C:\\Program Files (x86)\\Common Files\\Adobe\\ARM\\1.0\\AdobeARM.exe", ["last_run"] = Ago(rng.Int(1, 90)), ["next_run"] = Db.FormatUtc(now.AddHours(rng.Int(1, 48))), ["last_result"] = rng.Next() < 0.1 ? 267011 : 0 },
+        };
+        if (rng.Next() < 0.05)
+            tasks.Add(new JsonObject { ["name"] = "SysCheck", ["path"] = "\\", ["state"] = "Ready", ["author"] = "", ["run_as"] = "SYSTEM", ["highest"] = true,
+                ["action"] = "powershell.exe -w hidden -enc SQBFAFgA…", ["last_run"] = Ago(rng.Int(1, 12)), ["next_run"] = Db.FormatUtc(now.AddHours(1)), ["last_result"] = 0 });
+        var certs = new JsonArray();
+        var fqdn = (name.Length > 0 ? name : host).ToLowerInvariant() + ".contoso.local";
+        var machineEnd = now.AddDays(rng.Weighted([rng.Int(40, 360), rng.Int(1, 30), -rng.Int(1, 60)], [0.85, 0.1, 0.05]));
+        certs.Add(new JsonObject { ["store"] = "My", ["subject"] = "CN=" + fqdn, ["issuer"] = "CN=CONTOSO-CA, DC=contoso, DC=local", ["name"] = "",
+            ["not_before"] = Db.FormatUtc(machineEnd.AddDays(-365)), ["not_after"] = Db.FormatUtc(machineEnd), ["thumbprint"] = rng.Letters("ABCDEF0123456789", 40),
+            ["private_key"] = true, ["usage"] = "Client Authentication, Server Authentication", ["self_signed"] = false });
+        certs.Add(new JsonObject { ["store"] = "Remote Desktop", ["subject"] = "CN=" + fqdn, ["issuer"] = "CN=" + fqdn, ["name"] = "",
+            ["not_before"] = Db.FormatUtc(now.AddDays(-150)), ["not_after"] = Db.FormatUtc(now.AddDays(rng.Int(-10, 30))), ["thumbprint"] = rng.Letters("ABCDEF0123456789", 40),
+            ["private_key"] = true, ["usage"] = "Server Authentication", ["self_signed"] = true });
+        return (Db.FormatUtc(bios), disks, batteries, startup, tasks, certs);
     }
 
     // ------------------------------------------------------------------ reference data
