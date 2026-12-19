@@ -8,6 +8,15 @@ namespace ADmiral.Tests;
 public sealed class OfflineTests : IDisposable
 {
     private readonly CoreTemp _tmp = new();
+    private DateTime _written = DateTime.UtcNow.AddMinutes(-30);
+
+    /// <summary>Write a file with a time stamp later than the one before. The inbox tells a new delivery by its time
+    /// stamp and size; NTFS time stamps are coarse (~15 ms), so two quick writes of the same size could look like one.</summary>
+    private void Deliver(string path, byte[] data)
+    {
+        File.WriteAllBytes(path, data);
+        File.SetLastWriteTimeUtc(path, _written = _written.AddSeconds(1));
+    }
 
     public void Dispose() => _tmp.Dispose();
 
@@ -88,11 +97,11 @@ public sealed class OfflineTests : IDisposable
         var inbox = _tmp.File("inbox");
         Directory.CreateDirectory(inbox);
         var settings = new Settings { FileCollect = { Inbox = inbox } };
-        File.WriteAllBytes(Path.Combine(inbox, "PC1.admiral.json"), FileFor("PC1"));
-        File.WriteAllBytes(Path.Combine(inbox, "pc2.admiral.json"), FileFor("pc2"));                 // name case does not matter
-        File.WriteAllBytes(Path.Combine(inbox, "GHOST-9.admiral.json"), FileFor("GHOST-9"));         // not in the list
-        File.WriteAllBytes(Path.Combine(inbox, "BROKEN.admiral.json"), "{nope"u8.ToArray());
-        File.WriteAllBytes(Path.Combine(inbox, "PARTIAL.admiral.json.tmp"), "half written"u8.ToArray());   // ignored
+        Deliver(Path.Combine(inbox, "PC1.admiral.json"), FileFor("PC1"));
+        Deliver(Path.Combine(inbox, "pc2.admiral.json"), FileFor("pc2"));                 // name case does not matter
+        Deliver(Path.Combine(inbox, "GHOST-9.admiral.json"), FileFor("GHOST-9"));         // not in the list
+        Deliver(Path.Combine(inbox, "BROKEN.admiral.json"), "{nope"u8.ToArray());
+        Deliver(Path.Combine(inbox, "PARTIAL.admiral.json.tmp"), "half written"u8.ToArray());   // ignored
         File.WriteAllText(Path.Combine(inbox, "readme.txt"), "x");
         var r = Offline.ImportInbox(store, settings);
         Assert.Equal(4, r.Found);
@@ -115,7 +124,7 @@ public sealed class OfflineTests : IDisposable
     public void ForgedInventoryOfAnotherComputerIsRefused()
     {
         using var store = InboxFixture.NewStore();
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1106", "CORP\\PC2$"));
         Assert.Equal(0, r.Imported);
@@ -123,7 +132,7 @@ public sealed class OfflineTests : IDisposable
         Assert.Contains("not trusted", r.Failed[0]);
         Assert.False(File.Exists(_tmp.File("PC1.admiral.json")));        // removed: PC1 could never overwrite it
         // the right computer account may deliver it
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1105", "CORP\\PC1$"));
         Assert.Equal(1, r.Imported);
     }
@@ -132,7 +141,7 @@ public sealed class OfflineTests : IDisposable
     public void UserOwnedFilesAreRefusedUnlessOfflineAllowUsers()
     {
         using var store = InboxFixture.NewStore();
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         Assert.False(settings.FileCollect.OfflineAllowUsers);              // default: computer accounts only
         var jdoe = new FakeOwner("S-1-5-21-1-2-3-1107", "CORP\\jdoe");
@@ -141,11 +150,11 @@ public sealed class OfflineTests : IDisposable
         Assert.Contains("user account", r.Failed.Single());
         Assert.False(File.Exists(_tmp.File("PC1.admiral.json")));
         settings.FileCollect.OfflineAllowUsers = true;                      // opt-in: logon scripts / by hand
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         r = Offline.ImportInbox(store, settings, jdoe);
         Assert.Equal(1, r.Imported);
         // another computer's account is a forgery even with the opt-in
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1106", "CORP\\PC2$"));
         Assert.Equal(0, r.Imported);
         Assert.Contains(Config.Editable["filecollect"], k => k == "offline_allow_users");
@@ -182,13 +191,13 @@ public sealed class OfflineTests : IDisposable
         using Store a = InboxFixture.NewStore(), b = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var path = _tmp.File("PC1.admiral.json");
-        File.WriteAllBytes(path, FileFor("PC1", at: "2026-01-02T08:05:00Z"));
+        Deliver(path, FileFor("PC1", at: "2026-01-02T08:05:00Z"));
         foreach (var s in new[] { a, b })
         {
             Assert.Equal(1, Offline.ImportInbox(s, settings, Pc1).Imported);
             Assert.Equal(0, Offline.ImportInbox(s, settings, Pc1).Found);
         }
-        File.WriteAllBytes(path, FileFor("PC1", new JsonObject { ["model"] = "second" }, at: "2026-01-03T08:05:00Z"));   // the next delivery replaces it
+        Deliver(path, FileFor("PC1", new JsonObject { ["model"] = "second" }, at: "2026-01-03T08:05:00Z"));   // the next delivery replaces it
         foreach (var s in new[] { a, b })
         {
             Assert.Equal(1, Offline.ImportInbox(s, settings, Pc1).Imported);
@@ -207,7 +216,7 @@ public sealed class OfflineTests : IDisposable
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         void Put(string name, byte[] data, double days)
         {
-            File.WriteAllBytes(_tmp.File(name), data);
+            Deliver(_tmp.File(name), data);
             File.SetLastWriteTimeUtc(_tmp.File(name), DateTime.UtcNow.AddDays(-days));
         }
         Put("PC1.admiral.json", FileFor("PC1"), 14.9);
@@ -229,7 +238,7 @@ public sealed class OfflineTests : IDisposable
     {
         using var store = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
-        File.WriteAllBytes(_tmp.File("NEW-PC.admiral.json"), FileFor("NEW-PC"));
+        Deliver(_tmp.File("NEW-PC.admiral.json"), FileFor("NEW-PC"));
         Assert.Single(Offline.ImportInbox(store, settings).Unknown);
         Assert.Equal(0, Offline.ImportInbox(store, settings).Found);
         store.Execute("INSERT INTO computers (guid, name, ad_synced_at) VALUES ('g-new', 'NEW-PC', ?)", Db.UtcNow());
@@ -270,13 +279,13 @@ public sealed class OfflineTests : IDisposable
         // GHOST-9 (a real account, not in the list) claims the fqdn of PC1: must not land on PC1
         using var store = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
-        File.WriteAllBytes(_tmp.File("GHOST-9.admiral.json"), FileFor("GHOST-9", fqdn: "pc1.contoso.local"));
+        Deliver(_tmp.File("GHOST-9.admiral.json"), FileFor("GHOST-9", fqdn: "pc1.contoso.local"));
         var r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1199", "CORP\\GHOST-9$"));
         Assert.Equal(0, r.Imported);
         Assert.Contains("does not belong", r.Failed.Single());
         Assert.Null(store.Computer("g-pc1")!["inventory"]);
         // without the fqdn, the name alone decides: unknown computer, nothing imported
-        File.WriteAllBytes(_tmp.File("GHOST-9.admiral.json"), FileFor("GHOST-9", fqdn: ""));
+        Deliver(_tmp.File("GHOST-9.admiral.json"), FileFor("GHOST-9", fqdn: ""));
         r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1199", "CORP\\GHOST-9$"));
         Assert.Equal(["GHOST-9.admiral.json"], r.Unknown);
     }
@@ -301,19 +310,19 @@ public sealed class OfflineTests : IDisposable
         using var store = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var path = _tmp.File("PC1.admiral.json");
-        File.WriteAllBytes(path, FileFor("PC1", at: "2026-01-02T08:05:00Z"));
+        Deliver(path, FileFor("PC1", at: "2026-01-02T08:05:00Z"));
         Assert.Equal(1, Offline.ImportInbox(store, settings, Pc1).Imported);
-        File.WriteAllBytes(path, FileFor("PC1", at: "2026-01-01T08:05:00Z"));              // a replayed old copy
+        Deliver(path, FileFor("PC1", at: "2026-01-01T08:05:00Z"));              // a replayed old copy
         var r = Offline.ImportInbox(store, settings, Pc1);
         Assert.Equal(0, r.Imported);
         Assert.Contains("not newer", r.Failed.Single());
         Assert.Equal(0, Offline.ImportInbox(store, settings, Pc1).Found);                  // reported once
-        File.WriteAllBytes(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddDays(2).ToString("o")));
+        Deliver(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddDays(2).ToString("o")));
         r = Offline.ImportInbox(store, settings, Pc1);
         Assert.Contains("future", r.Failed.Single());
-        File.WriteAllBytes(path, FileFor("PC1", at: "nonsense"));
+        Deliver(path, FileFor("PC1", at: "nonsense"));
         Assert.Contains("collected_at", Offline.ImportInbox(store, settings, Pc1).Failed.Single());
-        File.WriteAllBytes(path, FileFor("PC1", at: "2026-01-03T08:05:00Z"));
+        Deliver(path, FileFor("PC1", at: "2026-01-03T08:05:00Z"));
         Assert.Equal(1, Offline.ImportInbox(store, settings, Pc1).Imported);
     }
 
@@ -322,7 +331,7 @@ public sealed class OfflineTests : IDisposable
     {
         using var store = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         // Domain Computers: Modify on files (object-inherit) - any computer could rewrite PC1's file
         var modify = new PathSecurity(WinSec.AdminsSid, [new AceInfo(0, 0x1 | 0x2, 0x1301BF, DomainComputers)]);
         var r = Offline.ImportInbox(store, settings, new FakeInbox("S-1-5-21-1-2-3-1105", "CORP\\PC1$", modify));
@@ -362,21 +371,21 @@ public sealed class OfflineTests : IDisposable
         using var store = InboxFixture.NewStore();
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var path = _tmp.File("PC1.admiral.json");
-        File.WriteAllBytes(path, FileFor("GHOST-9"));
+        Deliver(path, FileFor("GHOST-9"));
         var r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1199", "CORP\\GHOST-9$"));
         Assert.Contains("not trusted", r.Failed.Single());
         Assert.False(File.Exists(path));
         // PC1's own file that names another host inside is refused too
-        File.WriteAllBytes(path, FileFor("PC2"));
+        Deliver(path, FileFor("PC2"));
         r = Offline.ImportInbox(store, settings, Pc1);
         Assert.Contains("says it comes from", r.Failed.Single());
         Assert.Null(store.Computer("g-pc2")!["inventory"]);
         // garbage planted under PC1's name by another computer: removed (it would block PC1 for good)
-        File.WriteAllBytes(path, "{nope"u8.ToArray());
+        Deliver(path, "{nope"u8.ToArray());
         Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-1-2-3-1106", "CORP\\PC2$"));
         Assert.False(File.Exists(path));
         // an owner that cannot be read proves nothing either way: the file stays
-        File.WriteAllBytes(path, FileFor("PC1"));
+        Deliver(path, FileFor("PC1"));
         r = Offline.ImportInbox(store, settings, new FakeOwner("", ""));
         Assert.Contains("cannot be read", r.Failed.Single());
         Assert.True(File.Exists(path));
@@ -390,11 +399,11 @@ public sealed class OfflineTests : IDisposable
         store.Execute("UPDATE computers SET sid = 'S-1-5-21-1-2-3-1105' WHERE guid = 'g-pc1'");
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var path = _tmp.File("PC1.admiral.json");
-        File.WriteAllBytes(path, FileFor("PC1"));
+        Deliver(path, FileFor("PC1"));
         var r = Offline.ImportInbox(store, settings, new FakeOwner("S-1-5-21-9-9-9-1105", "EU\\PC1$"));
         Assert.Equal(0, r.Imported);
         Assert.Contains("not by the account of PC1", r.Failed.Single());
-        File.WriteAllBytes(path, FileFor("PC1"));
+        Deliver(path, FileFor("PC1"));
         Assert.Equal(1, Offline.ImportInbox(store, settings, Pc1).Imported);
         // the pure decision
         Assert.Null(WinSec.CheckOwner("S-1-5-21-1-2-3-1105", "CORP\\PC1$", "PC1", false, "S-1-5-21-1-2-3-1105"));
@@ -411,12 +420,12 @@ public sealed class OfflineTests : IDisposable
         store.RecordInventory("g-pc1", new JsonObject { ["os_caption"] = "collected over WinRM just now" });
         var settings = new Settings { FileCollect = { Inbox = _tmp.Path } };
         var path = _tmp.File("PC1.admiral.json");
-        File.WriteAllBytes(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddDays(-1).ToString("o")));
+        Deliver(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddDays(-1).ToString("o")));
         var r = Offline.ImportInbox(store, settings, Pc1);
         Assert.Contains("not newer", r.Failed.Single());
         Assert.True(File.Exists(path));                                    // another instance may need it
         Assert.Equal("collected over WinRM just now", (string?)((JsonObject)store.Computer("g-pc1")!["inventory"]!)["os_caption"]);
-        File.WriteAllBytes(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddMinutes(5).ToString("o")));
+        Deliver(path, FileFor("PC1", at: DateTimeOffset.UtcNow.AddMinutes(5).ToString("o")));
         Assert.Equal(1, Offline.ImportInbox(store, settings, Pc1).Imported);
     }
 
@@ -431,7 +440,7 @@ public sealed class OfflineTests : IDisposable
         foreach (var p in new[] { planted, running, other }) File.WriteAllText(p, "x");
         File.SetLastWriteTimeUtc(planted, DateTime.UtcNow.AddHours(-3));
         File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddHours(-3));
-        File.WriteAllBytes(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
+        Deliver(_tmp.File("PC1.admiral.json"), FileFor("PC1"));
         Offline.ImportInbox(store, settings, Pc1);
         Assert.False(File.Exists(planted));
         Assert.True(File.Exists(running));                                  // fresh: maybe still being written
