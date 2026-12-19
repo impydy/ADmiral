@@ -2,7 +2,7 @@ name: Build ADmiral.exe
 
 on:
   push:
-    branches: [main]
+    branches: [avalonia]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
