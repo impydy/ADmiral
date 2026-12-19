@@ -61,7 +61,8 @@ to click through.
 ## Where things live
 
 - Program: wherever you installed it (Program Files by default).
-- Data (database, settings, logs): `%APPDATA%\ADmiral`, or the shared data folder you picked in the installer.
+- Data (database, settings, logs): `C:\ProgramData\ADmiral` with the installer (or the folder you picked there);
+  `%APPDATA%\ADmiral` if you run it without installing.
 - Settings: `admiral.toml` in the data folder. Passwords aren't stored there; they go into `secrets.json`, encrypted
   with Windows DPAPI.
 - Logs: `logs\admiral.log` in the data folder (rotates at 10 MB). **Settings -> Diagnostics** shows a grouped error
@@ -95,8 +96,9 @@ window is tested without a display, the PowerShell tests need `pwsh`, and tests 
 elsewhere.
 
 The Windows installer is built on Windows with `packaging\build.ps1` (needs Inno Setup 6). The GitHub workflow in
-`.github/workflows/build-exe.yml` does the same thing on every push, and publishes a release when you push a
-`v<version>` tag.
+`.github/workflows/build-exe.yml` does the same thing on every push to `avalonia` (the main branch) and on pull
+requests, and publishes a release when you push a `v<version>` tag. The old WebView2 window lives on in the
+`legacy-webview` branch.
 
 ### How the code is laid out
 
@@ -115,7 +117,8 @@ ADmiral handles admin credentials and runs things on your machines, so it tries 
 
 - AD access is read-only, always.
 - The window is a native program: no embedded browser and no local web server that other users or web pages could reach.
-- Passwords are DPAPI-encrypted, never in the config file, never in logs.
+- Passwords are DPAPI-encrypted, never in the config file, never in logs, and never sent over a clear-text mail
+  connection.
 - Installers are hash-checked right before they're sent, and remote runs use a private, admin-only folder.
 - App updates are signed (Ed25519) and checked before anything runs.
 

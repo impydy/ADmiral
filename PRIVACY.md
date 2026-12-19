@@ -5,8 +5,8 @@ ADmiral works inside your network, and what it learns there stays there.
 ## The short version
 
 - No telemetry. No analytics, no usage statistics, no crash reports sent anywhere.
-- What ADmiral reads from AD and collects from your computers stays on your machine. It's only shared with other
-  ADmiral instances you set up yourself.
+- What ADmiral reads from AD and collects from your computers stays on your machine. It only leaves when you send it
+  somewhere yourself: an export, an error report, or a scheduled e-mail report to addresses you typed in.
 - Installer downloads are counted as one anonymous number that only goes up. Update checks aren't counted.
 - Update checks can be switched off in Settings, and then ADmiral doesn't contact our server at all, not even at
   startup.
@@ -27,6 +27,10 @@ Data only leaves that folder when you make it:
   browser; nothing is posted until you post it.
 - **Offline inbox and logon tracking** - if you set them up, computers write files into a shared folder you chose, on
   your network.
+- **E-mail reports** - if you schedule one (Reports page), the report (computers, hardware, software, vulnerabilities
+  or deployments, as an XLSX or PDF file) goes through the SMTP server you set under Settings > E-mail, to the
+  addresses you typed in. Nothing is mailed until you set up a server and a report, and nothing goes to us. Once a
+  mail is out, it's in your mail system and the recipients' mailboxes, under their rules.
 
 The About and Support windows link to the website, Ko-fi and Discord. Those only open when you click them; ADmiral
 doesn't contact those sites by itself.
@@ -105,4 +109,4 @@ Questions? Open an [issue](../../issues). Please don't post anything from your e
 names, logs) in a public issue. Security problems go through a private report instead, see
 [SECURITY.md](SECURITY.md).
 
-*Last updated: 22 November 2026 (ADmiral 0.6.0)*
+*Last updated: 19 December 2026 (instance sync removed, e-mail reports added)*
