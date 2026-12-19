@@ -36,7 +36,12 @@ instead:
 
 Each computer writes `<NAME>.admiral.json`, and ADmiral picks it up on start, on the button, and in every round of
 the retry service. A file only counts for the computer whose account wrote it, so one machine can't send in fake data
-for another. Files planted under someone else's name, broken files and older-than-current files are deleted.
+for another: files planted under someone else's name are deleted right away. Broken files and files older than the
+inventory ADmiral already has are reported once and left alone.
+
+Several ADmiral instances can use the same inbox. Each one imports every delivery once; a computer's next delivery
+replaces its file. Files older than 15 days are deleted. Set *Accept files written by user accounts* the same way in every
+instance, because one that has it off deletes such files.
 
 If you can only run it as a user Logon script, tick *Accept files written by user accounts*. Be aware that then any
 domain user could hand in a file for any computer.
@@ -46,38 +51,20 @@ domain user could hand in a file for any computer.
 When a computer's event log can't be read remotely, the login tracking script can record logons into a shared folder
 instead (**Settings -> Login tracking**). Same folder permissions as above.
 
+Several ADmiral instances can use the same folder: set the same path in each of them (the account each one runs as needs
+*Full control*). Every file name carries the time of the logon, every instance remembers what it has already read, so
+each file is read and processed once per instance. Files stay there for 15 days, counted from when they were written,
+then whichever instance comes first deletes them. An instance that's off for longer than that misses the ones in between.
+
 The user who's logged on when a computer gets scanned goes into the logon history too (once a day per user and
 computer). The history is kept for 60 days by default - change it under **Settings -> Login tracking**.
 
 ## The retry service
 
 ADmiral can install a small Windows service ("ADmiral retry") that keeps going while the window is closed: it retries
-the computers that were offline or failed, reads the inboxes, and (with sync on) listens for the other instances and
-runs the automatic sync. **Settings -> Retry service -> Install**. It runs as the account you give it (by default the
+the computers that were offline or failed, and reads the offline inbox. **Settings -> Retry service -> Install**. It runs as the account you give it (by default the
 saved AD account), so install ADmiral with the installer first: running a service from a folder every user can change
 would be a bad idea, and ADmiral won't do it.
-
-## Sync between ADmiral instances
-
-If more than one admin runs ADmiral (say, one per site), they can share computers, collections, users and printers.
-
-1. **Settings -> Synchronisation**: turn it on, and type the same shared key (at least 16 characters, longer is better) on
-   every instance.
-2. List the peers (`host` or `host:port`).
-3. The allowed network defaults to your own `/24`. Widen it if the peers are elsewhere.
-4. If one instance sees the other but not the other way round, the firewall of the one that isn't seen blocks the
-   sync port. Hit **Add to the firewall rules** there (desktop app) - it adds the smallest rule that does the job:
-   inbound TCP on the sync port only, for ADmiral only, from the sync network only, Domain and Private profiles.
-   **Save firewall script...** gives you the same thing as `ADmiral-Firewall.ps1`, to run as admin on another machine.
-
-What to know:
-
-- Everything is encrypted and authenticated with keys derived from the shared key. Wrong key = nothing happens.
-- Settings and passwords are never synced.
-- A computer that only a peer knows about isn't scanned or deployed to until your own AD sync sees it too. A peer
-  can't change what your AD says about a computer (name, host, OU, OS...).
-- Collections and tags do sync. If a peer changed a collection, or tagged a computer, and nobody edited it on your
-  side since, the deploy confirmation will tell you, so you can double-check before you install something.
 
 ## Packages and deployments
 

@@ -100,7 +100,7 @@ public static class Retry
         return settings;
     }
 
-    /// <summary>A service instance for one pass (no sync autostart: the sync loop owns that).</summary>
+    /// <summary>A service instance for one pass.</summary>
     public static AdmiralService Load(string home)
     {
         var settings = Config.LoadSettings(Path.Combine(home, "admiral.toml"), requireLdap: false);
@@ -108,60 +108,13 @@ public static class Retry
             settings.DbPath = Path.Combine(home, settings.DbPath);
         var secrets = new SecretStore(Path.Combine(home, "secrets.json"));
         secrets.Apply(settings);
-        return new AdmiralService(settings, secrets: secrets, syncAutostart: false, closeInterrupted: false);
+        return new AdmiralService(settings, secrets: secrets, closeInterrupted: false);
     }
 
-    /// <summary>Host the synchronisation with the other ADmiral instances inside the service: the automatic sync (and,
-    /// through <paramref name="onInstance"/>, the listener the host runs). It runs only while [sync] is enabled; the settings
-    /// are re-read every <paramref name="checkSeconds"/>, so turning it on / off or changing the key in the program applies
-    /// without restarting the service. <paramref name="onInstance"/> gets the hosting instance (or null when it stops).</summary>
-    public static void SyncLoop(string home, CancellationToken stop, double checkSeconds = 60.0, Action<AdmiralService?>? onInstance = null)
-    {
-        AdmiralService? current = null;
-        string? signature = null;
-        void Drop()
-        {
-            if (current is null) return;
-            onInstance?.Invoke(null);
-            current.Dispose();
-            current = null;
-        }
-        while (!stop.IsCancellationRequested)
-        {
-            try
-            {
-                var settings = LoadSettings(home);
-                var sig = JsonSerializer.Serialize(settings.Sync);
-                if (sig != signature)
-                {
-                    Drop();
-                    signature = sig;
-                    if (settings.Sync.Enabled && settings.Sync.Key.Length > 0)
-                    {
-                        current = Load(home);
-                        current.ReconfigureSync(force: true);
-                        onInstance?.Invoke(current);
-                        Log.Logger.LogInformation("Sync: service is hosting the synchronisation (port {Port}, every {Minutes} min)",
-                                                  settings.Sync.Port, settings.Sync.IntervalMinutes > 0 ? settings.Sync.IntervalMinutes : "manual");
-                    }
-                }
-            }
-            catch (Exception exc)              // never stop the service because of the sync
-            {
-                Log.Logger.LogError(exc, "Sync setup failed");
-            }
-            stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(checkSeconds));
-        }
-        Drop();
-    }
-
-    /// <summary>Retry until <paramref name="stop"/> is cancelled. A failing pass is logged and tried again next time.
-    /// Also starts <see cref="SyncLoop"/> on a background thread.</summary>
-    public static void RunLoop(string home, CancellationToken stop, double firstDelaySeconds = 5.0, Action<AdmiralService?>? onSyncInstance = null)
+    /// <summary>Retry until <paramref name="stop"/> is cancelled. A failing pass is logged and tried again next time.</summary>
+    public static void RunLoop(string home, CancellationToken stop, double firstDelaySeconds = 5.0)
     {
         Log.Logger.LogInformation("Retry loop started (data dir {Home})", home);
-        var syncThread = new Thread(() => SyncLoop(home, stop, onInstance: onSyncInstance)) { IsBackground = true, Name = "admiral-sync-service" };
-        syncThread.Start();
         stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(firstDelaySeconds));
         while (!stop.IsCancellationRequested)
         {
@@ -196,7 +149,6 @@ public static class Retry
             Log.Logger.LogInformation("Retry: next pass in {Minutes} minute(s)", interval);
             stop.WaitHandle.WaitOne(TimeSpan.FromMinutes(interval));
         }
-        syncThread.Join(TimeSpan.FromSeconds(10));
         Log.Logger.LogInformation("Retry loop stopped");
     }
 }

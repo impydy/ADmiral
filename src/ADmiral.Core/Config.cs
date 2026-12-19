@@ -19,7 +19,7 @@ namespace ADmiral.Core;
 // secret store, see Persist.cs) rather than written to the TOML file.
 //
 // Every settings property carries a [JsonPropertyName] with its snake_case name: the same name is the TOML key,
-// the ADMIRAL_* environment suffix and the field name of the settings JSON the web UI reads and writes.
+// the ADMIRAL_* environment suffix and the field name of the settings JSON the window reads and writes.
 
 /// <summary>A setting is invalid (unknown key, wrong type, value out of range). Counterpart of Python's
 /// <c>ValueError</c> raised by config.py; derives from <see cref="ArgumentException"/>, which the job runner treats
@@ -198,36 +198,18 @@ public sealed class MessageSettings
     [JsonPropertyName("history_keep")] public int HistoryKeep { get; set; } = 50;
 }
 
-/// <summary>Data synchronisation between ADmiral instances on the same network (encrypted, shared key).</summary>
-public sealed class SyncSettings
-{
-    /// <summary>listen for the peer (and allow syncing)</summary>
-    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
-    /// <summary>TCP port this instance listens on for the peer</summary>
-    [JsonPropertyName("port")] public int Port { get; set; } = 8766;
-    /// <summary>the other instances: "host" or "host:port", comma-separated</summary>
-    [JsonPropertyName("peer")] public string Peer { get; set; } = "";
-    /// <summary>CIDR the peer must be in; empty = this machine's own /24</summary>
-    [JsonPropertyName("network")] public string Network { get; set; } = "";
-    /// <summary>automatic sync every N minutes; 0 = only when started by hand</summary>
-    [JsonPropertyName("interval_minutes")] public int IntervalMinutes { get; set; }
-    [JsonPropertyName("categories")] public List<string> Categories { get; set; } = [.. Config.SyncCategories];
-    /// <summary>the shared key (encrypted secret store, never in admiral.toml)</summary>
-    [JsonPropertyName("key")] public string Key { get; set; } = "";
-}
-
 public sealed class Settings
 {
     /// <summary>ldap (Active Directory, default) | demo</summary>
     [JsonPropertyName("mode")] public string Mode { get; set; } = "ldap";
     [JsonPropertyName("db_path")] public string DbPath { get; set; } = "admiral.db";
     [JsonPropertyName("stale_days")] public int StaleDays { get; set; } = 45;
-    [JsonPropertyName("host")] public string Host { get; set; } = "127.0.0.1";
-    [JsonPropertyName("port")] public int Port { get; set; } = 8765;
     /// <summary>hu | en (UI + log messages)</summary>
     [JsonPropertyName("language")] public string Language { get; set; } = "hu";
     /// <summary>system | light | dark</summary>
     [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
+    /// <summary>show the activity heat map on the overview page (the data is gathered either way)</summary>
+    [JsonPropertyName("activity_map")] public bool ActivityMap { get; set; } = true;
     /// <summary>write admiral-debug.log; off = only admiral.log + the error ledger</summary>
     [JsonPropertyName("debug_log")] public bool DebugLog { get; set; } = true;
     [JsonPropertyName("ldap")] public LdapSettings Ldap { get; set; } = new();
@@ -244,7 +226,6 @@ public sealed class Settings
     [JsonPropertyName("packages")] public PackagesSettings Packages { get; set; } = new();
     [JsonPropertyName("deploy")] public DeploySettings Deploy { get; set; } = new();
     [JsonPropertyName("messages")] public MessageSettings Messages { get; set; } = new();
-    [JsonPropertyName("sync")] public SyncSettings Sync { get; set; } = new();
 }
 
 /// <summary>One setting of a settings object: its snake_case name and the CLR property behind it.</summary>
@@ -264,18 +245,16 @@ public static class Config
     /// <summary>The most sent messages the history may keep.</summary>
     public const int MaxMessageHistory = 1000;
 
-    public static readonly IReadOnlyList<string> SyncCategories = ["computers", "fleets", "users", "printers"];
-
     /// <summary>section -> the setting that is a secret (kept in the encrypted store, never in admiral.toml).</summary>
     public static readonly IReadOnlyDictionary<string, string> SecretFields = new Dictionary<string, string>
     {
-        ["ldap"] = "password", ["winrm"] = "password", ["proxy"] = "password", ["vulns"] = "api_key", ["sync"] = "key",
+        ["ldap"] = "password", ["winrm"] = "password", ["proxy"] = "password", ["vulns"] = "api_key",
     };
 
     /// <summary>Fields the settings screen may change, per section ("" = top level). Passwords are handled separately.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Editable = new Dictionary<string, IReadOnlyList<string>>
     {
-        [""] = ["mode", "stale_days", "language", "theme", "debug_log"],
+        [""] = ["mode", "stale_days", "language", "theme", "activity_map", "debug_log"],
         ["ldap"] = ["server", "port", "use_ssl", "base_dn", "auth", "ntlm_fallback", "user", "search_filter", "verify_cert", "ca_file"],
         ["winrm"] = ["user", "transport", "ntlm_fallback", "use_https", "verify_cert", "timeout", "workers"],
         ["collect"] = ["method", "winrm_fallback", "smb_timeout", "response_timeout", "cleanup_delay"],
@@ -290,7 +269,6 @@ public static class Config
         ["packages"] = ["folder", "choco_enabled", "choco_check_hours"],
         ["deploy"] = ["timeout_minutes"],
         ["messages"] = ["history_keep"],
-        ["sync"] = ["enabled", "port", "peer", "network", "interval_minutes", "categories"],
     };
 
     /// <summary>Section name -> settings class.</summary>
@@ -300,7 +278,7 @@ public static class Config
         ["scan"] = typeof(ScanSettings), ["retry"] = typeof(RetrySettings), ["proxy"] = typeof(ProxySettings),
         ["updates"] = typeof(UpdatesSettings), ["appupdate"] = typeof(AppUpdateSettings), ["logins"] = typeof(LoginSettings),
         ["filecollect"] = typeof(OfflineSettings), ["vulns"] = typeof(VulnSettings), ["packages"] = typeof(PackagesSettings),
-        ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings), ["sync"] = typeof(SyncSettings),
+        ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings),
     };
 
     internal static readonly HashSet<Type> SectionTypes = [.. Sections.Values];
@@ -308,6 +286,7 @@ public static class Config
     /// <summary>Settings of older versions that are accepted in admiral.toml / the environment and ignored.</summary>
     private static readonly Dictionary<Type, HashSet<string>> LegacyKeys = new()
     {
+        [typeof(Settings)] = ["sync", "host", "port"],             // the synchronisation between instances, the browser UI (removed)
         [typeof(PackagesSettings)] = ["winget_auto_update", "winget_source"],
         [typeof(AppUpdateSettings)] = ["public_key", "url"],       // the update location is fixed (AppUpdateUrl)
     };
@@ -324,7 +303,7 @@ public static class Config
 
     public static SettingField? Field(Type type, string name) => Fields(type).FirstOrDefault(f => f.Name == name);
 
-    /// <summary>The section object by name ("ldap", "sync", ...); null for an unknown name.</summary>
+    /// <summary>The section object by name ("ldap", "winrm", ...); null for an unknown name.</summary>
     public static object? Section(Settings settings, string name)
         => Sections.ContainsKey(name) ? Field(typeof(Settings), name)!.Get(settings) : null;
 
@@ -527,34 +506,7 @@ public static class Config
         Check(settings.Messages.HistoryKeep is >= 0 and <= MaxMessageHistory, $"messages.history_keep must be between 0 and {MaxMessageHistory}");
         Check(settings.Logins.IntervalMinutes is >= 1 and <= 1440, "logins.interval_minutes must be between 1 and 1440");
         Check(settings.Logins.RetentionDays is >= 1 and <= 3650, "logins.retention_days must be between 1 and 3650");
-        var sy = settings.Sync;
-        Check(sy.Port is >= 1 and <= 65535, "sync.port must be between 1 and 65535");
-        Check(sy.IntervalMinutes is >= 0 and <= 1440, "sync.interval_minutes must be between 0 and 1440");
-        Check(sy.Categories is not null && sy.Categories.All(SyncCategories.Contains),
-              "sync.categories may only contain: " + string.Join(", ", SyncCategories));
-        if (!string.IsNullOrEmpty(sy.Network))
-            Check(IPNetwork.TryParse(NormalizeCidr(sy.Network), out _), $"sync.network is not a valid CIDR: {sy.Network}");
         Check(settings.StaleDays >= 1, "stale_days must be at least 1");
-    }
-
-    /// <summary>Like Python's <c>ip_network(x, strict=False)</c>: host bits may be set, a bare address is a /32 (/128).</summary>
-    public static string NormalizeCidr(string network)
-    {
-        var s = network.Trim();
-        var slash = s.IndexOf('/');
-        var addrText = slash < 0 ? s : s[..slash];
-        if (!IPAddress.TryParse(addrText, out var addr)) return s;
-        var bits = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-        if (slash >= 0 && !(int.TryParse(s[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out bits)
-                            && bits >= 0 && bits <= (addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32)))
-            return s;
-        var bytes = addr.GetAddressBytes();
-        for (var i = 0; i < bytes.Length; i++)
-        {
-            var keep = Math.Clamp(bits - i * 8, 0, 8);
-            bytes[i] &= (byte)(0xFF << (8 - keep));
-        }
-        return $"{new IPAddress(bytes)}/{bits}";
     }
 
     public const string ExampleConfig = """
@@ -565,9 +517,8 @@ public static class Config
         stale_days = 45          # no AD logon for this many days => stale
         language = "hu"          # hu | en
         theme = "system"         # system | light | dark
+        activity_map = true      # show when the computers are on (heat map) on the overview page
         debug_log = true         # write admiral-debug.log (detailed log); false = off
-        host = "127.0.0.1"       # web UI bind address
-        port = 8765
 
         [ldap]
         server = "dc01.corp.local"
@@ -616,7 +567,7 @@ public static class Config
         # Login tracking: fallback for the logon history when the event log cannot be read (see Settings).
         enabled = false
         path = ""                # shared folder the GPO startup script (ADmiral-Logins.ps1) writes the log files to
-        interval_minutes = 5     # how often ADmiral reads (and deletes) the files
+        interval_minutes = 5     # how often ADmiral reads the new files (they are deleted after 15 days)
         retention_days = 60      # how long the logon history is kept (older events are dropped)
 
         [proxy]
@@ -641,8 +592,8 @@ public static class Config
 
         [filecollect]
         # Computers that cannot reach this machine run ADmiral-Collect.ps1 (e.g. from a Group Policy script),
-        # which saves their inventory as a file into this shared folder. ADmiral imports and deletes the files
-        # at every start, from Settings, and in every round of the retry service.
+        # which saves their inventory as a file into this shared folder. ADmiral imports the new files at every
+        # start, from Settings, and in every round of the retry service; they are deleted after 15 days.
         inbox = ""
         # Only files owned by the computer account they name (written by the computer's SYSTEM account, e.g. a
         # Group Policy startup script) are accepted. true also accepts files owned by a user account (logon

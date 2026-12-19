@@ -8,7 +8,7 @@ public sealed class UsageException(string message) : Exception(message);
 /// <summary>One sub-command: its options (name -> takes a value / is repeatable) and positional arguments.</summary>
 public sealed record CommandSpec(string Name, string Help, IReadOnlyList<OptionSpec> Options, IReadOnlyList<PositionalSpec> Positionals);
 
-public sealed record OptionSpec(string Long, string? Short, bool TakesValue, string Help, bool Repeat = false, IReadOnlyList<string>? Choices = null, bool IsInt = false);
+public sealed record OptionSpec(string Long, string? Short, bool TakesValue, string Help, bool Repeat = false, IReadOnlyList<string>? Choices = null);
 
 public sealed record PositionalSpec(string Name, string Help, bool Many = false);
 
@@ -86,8 +86,6 @@ public sealed class CliArgs
                 var value = inline ?? (i + 1 < argv.Count ? argv[++i] : throw new UsageException($"argument {label}: expected one argument"));
                 if (opt.Choices is { } choices && !choices.Contains(value))
                     throw new UsageException($"argument {label}: invalid choice: '{value}' (choose from {string.Join(", ", choices.Select(c => $"'{c}'"))})");
-                if (opt.IsInt && !int.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out _))
-                    throw new UsageException($"argument {label}: invalid int value: '{value}'");
                 if (!result.Options.TryGetValue(optName, out var list) || !opt.Repeat) result.Options[optName] = list = [];
                 list.Add(value);
                 continue;
@@ -123,9 +121,6 @@ public sealed class CliArgs
         var fleet = new OptionSpec("--fleet", null, true, "Limit to a fleet (name or id)");
         return
         [
-            new("serve", "Run the web UI",
-                [new("--host", null, true, "Address to listen on"), new("--port", null, true, "Port", IsInt: true),
-                 new("--allow-remote", null, false, "Allow a non-loopback address (only behind an authenticating reverse proxy / TLS)")], []),
             new("init", "Write an example admiral.toml", [], []),
             new("offline-script", "Write ADmiral-Collect.ps1 (inventory file for computers that cannot reach this machine; run it from a Group Policy script)",
                 [new("--output", "-o", true, "Where to write the script (default: ADmiral-Collect.ps1)")], []),

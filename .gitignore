@@ -9,7 +9,6 @@ TestResults/
 artifacts/
 publish/
 dist/
-packaging/MicrosoftEdgeWebview2Setup.exe
 
 # local data and secrets - never in the repo
 secrets.json

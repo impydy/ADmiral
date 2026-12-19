@@ -12,20 +12,19 @@ using static ADmiral.Ui.Strings;
 
 namespace ADmiral.Ui;
 
-/// <summary>The Settings page (port of app.js "settings page"): one group of sections at a time; <see cref="Nav"/>, in the
+/// <summary>The Settings page: one group of sections at a time; <see cref="Nav"/>, in the
 /// place of the tree, lists the groups with their sections. Nothing is saved before "Save" - or before a button that needs
-/// the typed values (test, import, check ...), which saves first, as in the web UI.</summary>
+/// the typed values (test, import, check ...), which saves first.</summary>
 internal sealed class SettingsPage
 {
     private static readonly (string Id, string[] Keys)[] Groups =
     [
-        ("general", ["appearance", "messages"]), ("connections", ["directory", "proxy", "sync"]),
+        ("general", ["appearance", "messages"]), ("connections", ["directory", "proxy"]),
         ("inventory", ["scanning", "collect", "winrm", "offline", "logins", "retry"]), ("security", ["vulns", "updates"]),
         ("deploy", ["packages", "deploy"]), ("troubleshoot", ["diag", "logs"]), (UpdateGroup, ["appupd"]),
     ];
 
     private const string UpdateGroup = "appupd";                       // one item on its own, at the bottom of the column
-    private static readonly string[] Categories = ["computers", "fleets", "users", "printers"];
     private static string _group = "general";                          // remembered until the program ends
 
     private readonly MainWindow _main;
@@ -37,7 +36,7 @@ internal sealed class SettingsPage
     private readonly List<(Border Item, string Group, string? Key)> _nav = [];
     private readonly ScrollViewer _scroll = new() { Padding = new Thickness(0, 0, 8, 12) };
     private readonly TextBlock _paths = new() { TextWrapping = TextWrapping.Wrap };
-    private Action _refreshUpdates = () => { }, _refreshSync = () => { };
+    private Action _refreshUpdates = () => { };
 
     public Control View => _scroll;
     public Control Nav { get; }
@@ -56,7 +55,6 @@ internal sealed class SettingsPage
         Section("messages", T("s.messages"), Num("messages.history_keep", "s.msg_keep"), Hint("s.msg_hint"));
         Section("directory", T("s.directory"), Ldap());
         Section("proxy", T("s.proxy"), Proxy());
-        Section("sync", T("s.sync"), Sync());
         Section("scanning", T("s.scanning"),
             Cols(2, Txt("scan.ports", "s.ports", string.Join(", ", (_cfg["scan"]!["ports"] as JsonArray ?? []).Select(J.Text)), mono: true), Num("scan.timeout", "s.timeout"),
                  Num("scan.workers", "s.probes"), Num("scan.interval_minutes", "s.ping_interval")),
@@ -94,7 +92,6 @@ internal sealed class SettingsPage
     public void RefreshStatus()
     {
         _refreshUpdates();
-        _refreshSync();
     }
 
     // ------------------------------------------------------------------ navigation
@@ -289,7 +286,7 @@ internal sealed class SettingsPage
             ports.Add(int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : throw new ArgumentException(T("av.bad_number", ("label", T("s.ports")), ("value", p))));
         var body = new JsonObject
         {
-            ["mode"] = _cfg.S("mode"), ["stale_days"] = N("stale_days"), ["language"] = V("language"), ["theme"] = V("theme"), ["debug_log"] = C("debug_log"),
+            ["mode"] = _cfg.S("mode"), ["stale_days"] = N("stale_days"), ["language"] = V("language"), ["theme"] = V("theme"), ["activity_map"] = C("activity_map"), ["debug_log"] = C("debug_log"),
             ["ldap"] = new JsonObject
             {
                 ["server"] = V("ldap.server"), ["base_dn"] = V("ldap.base_dn"), ["auth"] = V("ldap.auth"), ["ntlm_fallback"] = C("ldap.ntlm_fallback"), ["user"] = V("ldap.user"),
@@ -315,11 +312,6 @@ internal sealed class SettingsPage
             ["appupdate"] = new JsonObject { ["enabled"] = C("appupdate.enabled"), ["use_proxy"] = C("appupdate.use_proxy") },
             ["updates"] = new JsonObject { ["enabled"] = C("updates.enabled"), ["refresh_hours"] = N("updates.refresh_hours"), ["grace_days"] = N("updates.grace_days") },
             ["retry"] = new JsonObject { ["interval_minutes"] = N("retry.interval_minutes"), ["offline"] = C("retry.offline"), ["failed"] = C("retry.failed") },
-            ["sync"] = new JsonObject
-            {
-                ["enabled"] = C("sync.enabled"), ["peer"] = V("sync.peer"), ["port"] = N("sync.port"), ["network"] = V("sync.network"), ["interval_minutes"] = N("sync.interval_minutes", 0),
-                ["categories"] = new JsonArray([.. Categories.Where(c => C("sync.categories." + c)).Select(c => (JsonNode)c)]),
-            },
             ["scan"] = new JsonObject { ["ports"] = ports, ["timeout"] = N("scan.timeout"), ["workers"] = N("scan.workers"), ["interval_minutes"] = N("scan.interval_minutes", 0) },
         };
         foreach (var (sect, key) in Config.SecretFields)
@@ -336,20 +328,21 @@ internal sealed class SettingsPage
 
     private async Task SaveAsync()
     {
+        var before = Service.Settings.Mode;
         await StoreAsync();
         Lang = Service.Settings.Language == "en" ? "en" : "hu";
         App.ApplyTheme(Service.Settings.Theme);
-        _main.Toast(T("s.saved"));
+        _main.Toast(T(before != Service.Settings.Mode ? "s.saved_sync" : "s.saved"));
         _main.RenderAll();
     }
 
     // ------------------------------------------------------------------ general, connections
-    private Grid Appearance()
+    private StackPanel Appearance()
     {
         var g = Cols(3, Sel("language", "s.language", ("hu", "Magyar"), ("en", "English")),
                      Sel("theme", "s.theme", ("system", T("m.theme_system")), ("light", T("m.theme_light")), ("dark", T("m.theme_dark"))));
         ((ComboBox)_fields["theme"]).SelectionChanged += (_, _) => App.ApplyTheme(V("theme"));        // live preview
-        return g;
+        return Ui.Col(10, g, Chk("activity_map", "s.activity_map"), Hint("s.activity_hint"));
     }
 
     /// <summary>The NTLMv2 fallback only applies to Kerberos.</summary>
@@ -417,77 +410,6 @@ internal sealed class SettingsPage
                     throw;
                 }
             }, "ping"), result);
-    }
-
-    private StackPanel Sync()
-    {
-        TextBlock status = Out(), last = Out(), errors = Out("st-warn"), fw = Out("muted");
-        _refreshSync = () => _ = _main.Guard(async () =>
-        {
-            var st = J.Obj(await Task.Run(Service.Sync.Status));
-            status.Text = (!st.Truthy("enabled") ? T("s.sy_off") : st.Truthy("by_service") ? T("s.sy_by_service")
-                : st.Truthy("listening") ? T("s.sy_listening", ("ip", st.S("local_ip")), ("port", st.S("port"))) : T("s.sy_not_listening")) + " · " + T("s.sy_net_now", ("net", st.S("network")));
-            var l = st["last"];
-            if (l.S("time").Length == 0) Say(last, T("s.sy_never"));
-            else if (l.Truthy("ok")) Say(last, T("s.sy_last_ok", ("when", Fmt.Date(l.S("time"))), ("peer", l.S("peer")), ("pulled", l.S("pulled")), ("pushed", l.S("pushed"))));
-            else Say(last, l.S("error"), "st-bad");
-            errors.Text = string.Join(" · ", ((l as JsonObject)?["errors"] as JsonArray ?? []).Select(J.Text));
-        });
-        _refreshSync();
-        bool NoPeer()
-        {
-            if (V("sync.peer").Length > 0) return false;
-            _main.Toast(T("s.sy_no_peer"), bad: true);
-            _fields["sync.peer"].Focus();
-            return true;
-        }
-        var active = (_cfg["sync"]!["categories"] as JsonArray ?? []).Select(J.Text).ToHashSet();
-        return Ui.Col(10, Chk("sync.enabled", "s.sy_enabled"),
-            Cols(2, Txt("sync.peer", "s.sy_peer", hint: "10.1.2.3, pc02:8766, pc03"), Num("sync.port", "s.sy_port"), Txt("sync.network", "s.sy_net", hint: "10.1.2.0/24", mono: true),
-                 Num("sync.interval_minutes", "s.sy_interval"), Secret("sync.key", "s.sy_key")),
-            Wrap([.. Categories.Select(c => Chk("sync.categories." + c, "s.sy_c_" + c, active.Contains(c)))]),
-            Hint("s.sy_hint"), Ui.Col(2, status, last, errors),
-            Wrap(Act("s.sy_test", async () =>
-                {
-                    if (NoPeer()) return;
-                    await StoreAsync();
-                    var peers = J.Rows(J.Obj(await Task.Run(Service.Sync.Test))["peers"]).ToList();
-                    var bad = peers.Where(p => !p.Truthy("ok")).ToList();
-                    _main.Toast(string.Join(" · ", peers.Where(p => p.Truthy("ok")).Select(p => T("s.sy_test_ok", ("host", p.S("host")), ("version", p.S("version"))))
-                        .Concat(bad.Select(p => $"{p.S("peer")}: {p.S("error")}"))), bad.Count > 0);
-                }),
-                Act("s.sy_run", async () =>
-                {
-                    if (NoPeer()) return;
-                    await StoreAsync();
-                    await _main.StartJob("sync");
-                }),
-                Act("s.sy_gen", () =>
-                {
-                    // the same key goes into every instance: shown, so that it can be copied from the field
-                    var box = Box("sync.key");
-                    box.Text = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                    box.RevealPassword = true;
-                    box.Focus();
-                    box.SelectAll();
-                    _main.Toast(T("s.sy_gen_done"));
-                    return Task.CompletedTask;
-                })),
-            Hint("s.sy_fw_hint"),
-            Wrap(Act("s.sy_fw", async () =>
-                {
-                    await StoreAsync();
-                    var sc = J.Obj(await Task.Run(Service.FirewallScript));
-                    if (!await _main.Confirm(T("s.sy_fw_confirm", ("port", sc.S("port")), ("net", sc.S("network"))))) return;
-                    fw.Text = J.Obj(await Task.Run(Service.FirewallApply)).S("message");
-                    _main.Toast(T("s.sy_fw_ok"));
-                }, "shield"),
-                Act("s.sy_fw_save", async () =>
-                {
-                    if (_editable) await StoreAsync();
-                    var sc = J.Obj(await Task.Run(Service.FirewallScript));
-                    await _main.SaveText(sc.S("filename"), sc.S("content"));
-                }, always: true)), fw);
     }
 
     // ------------------------------------------------------------------ inventory

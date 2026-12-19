@@ -14,7 +14,7 @@ ADmiral works inside your network, and what it learns there stays there.
 ## Your data stays with you
 
 There are no telemetry, analytics or advertising components in ADmiral. What it reads from Active Directory or
-collects from your computers (computer and user names, OUs, inventory, installed software, deployment results, logs)
+collects from your computers (computer and user names, OUs, inventory, installed software, the hours computers were on, deployment results, logs)
 is never sent to Tidecrest Labs or to anyone else.
 
 Everything lives in the data folder (`C:\ProgramData\ADmiral` by default, or the folder you picked in the
@@ -22,8 +22,6 @@ installer). Saved passwords go into `secrets.json`, encrypted with Windows DPAPI
 
 Data only leaves that folder when you make it:
 
-- **Sync** - computers, collections, users and printers are shared only with the peers you listed, over your own
-  network, encrypted with keys derived from the shared key you set. Settings and passwords are never synced.
 - **Exports and error reports** - exported files and the error report you copy from **Settings** go only where you
   put them. The report is anonymized and passwords are masked. The GitHub issue button just opens a page in your
   browser; nothing is posted until you post it.

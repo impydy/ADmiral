@@ -10,8 +10,8 @@ using static ADmiral.Ui.Strings;
 
 namespace ADmiral.Ui;
 
-/// <summary>Everything known about one computer: toolbar, categories, fields / tables (port of app.js "computer window").</summary>
-internal sealed class ComputerWindow
+/// <summary>Everything known about one computer: toolbar, categories, fields / tables.</summary>
+internal sealed class ComputerWindow : DetailWindow
 {
     private static readonly (string Id, string Icon)[] Cats =
     [
@@ -39,99 +39,43 @@ internal sealed class ComputerWindow
     private const uint InternalPanel = 0x80000000;
     private static string _lastCat = "computer";
 
-    private readonly MainWindow _main;
-    private readonly List<string> _list;
-    private readonly Dictionary<string, Button> _tools = [];
-    private readonly TextBlock _title = Ui.Text(""), _status = Ui.Text("", size: 12.5);
-    private readonly ListBox _cats = new ListBox().Cls("plain", "cats");
-    private readonly ContentControl _head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly ContentControl _msg = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly ContentControl _content = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-    private string _guid, _cat = _lastCat;
-    private bool _drawing;
     private Comp? _c;
 
-    public Border Root { get; }
-    public Layer? Layer { get; set; }
-
-    public ComputerWindow(MainWindow main, List<string> list, string guid)
+    public ComputerWindow(MainWindow main, List<string> list, string guid) : base(main, list, guid, _lastCat)
     {
-        _main = main;
-        _list = list;
-        _guid = guid;
-        var x = new Button { Content = "✕" }.Cls("x");
-        x.Click += (_, _) => Layer?.Close();
-        Avalonia.Automation.AutomationProperties.SetName(x, T("d.close"));
-
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1 };
-        void Add(string id, string icon, string label, Action<Button> click, bool needsData = true)
-        {
-            _tools[id] = Ui.ToolButton(icon, T(label), b => { if (_c is not null || !needsData) click(b); }).Cls("tight");
-            bar.Children.Add(_tools[id]);
-        }
-        Add("scan", "scan", "cw.scan", b => _ = _main.StartJob("full", [_guid]));
-        Add("ping", "ping", "m.scan_ping", b => _ = _main.StartJob("scan", [_guid]));
-        Add("ra", "ra", "cw.ra", _ => Tool(() => _main.Service.RemoteAssist(_c!.Name)));
-        Add("events", "log", "cw.events", _ => Tool(() => _main.Service.EventViewer(_c!.Host)));
-        Add("mmc", "admin", "cw.mmc", _ => Tool(() => _main.Service.ComputerManagement(_c!.Host)));
-        bar.Children.Add(Ui.ToolSep());
-        Add("prev", "prev", "cw.prev", _ => Step(-1), needsData: false);
-        Add("next", "next", "cw.next", _ => Step(1), needsData: false);
-        bar.Children.Add(Ui.ToolSep());
-        Add("power", "refresh", "m.power", b =>
+        AddTool("scan", "scan", "cw.scan", b => _ = Main.StartJob("full", [Key]));
+        AddTool("ping", "ping", "m.scan_ping", b => _ = Main.StartJob("scan", [Key]));
+        AddTool("ra", "ra", "cw.ra", _ => Tool(() => Main.Service.RemoteAssist(_c!.Name)));
+        AddTool("events", "log", "cw.events", _ => Tool(() => Main.Service.EventViewer(_c!.Host)));
+        AddTool("mmc", "admin", "cw.mmc", _ => Tool(() => Main.Service.ComputerManagement(_c!.Host)));
+        AddSep();
+        AddSteps("cw.prev", "cw.next");
+        AddSep();
+        AddTool("power", "refresh", "m.power", b =>
         {
             var m = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
-            foreach (var i in _main.PowerItems([_guid])) m.Items.Add(i);
+            foreach (var i in Main.PowerItems([Key])) m.Items.Add(i);
             m.ShowAt(b);
         });
-        Add("allow", "block", "cw.toggle_disallow", b => _ = _main.SetAllowScan([_guid], !_c!.AllowScan));
-        Add("copy", "copy", "tb.copy", b => _ = _main.Guard(() => _main.CopyText(_c!.Host, 1)));
-        Add("print", "printer", "cw.print", _ => _main.Todo());
-        bar.Children.Add(Ui.ToolSep());
-        Add("close", "back", "cw.close", _ => Layer?.Close(), needsData: false);
-
-        _cats.SelectionChanged += (_, _) =>
-        {
-            if (_drawing || _cats.SelectedItem is not ListBoxItem { Tag: string id }) return;
-            _cat = _lastCat = id;
-            DrawContent();
-        };
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("230,*"), ColumnSpacing = 6, Margin = new Thickness(6) };
-        body.Children.AddRange([_cats, Ui.Boxed(new DockPanel
-        {
-            Children = { Ui.Boxed(_head, "Panel", "BorderSoft", new Thickness(0, 0, 0, 1), new Thickness(12, 8)).Docked(Dock.Top), _msg.Docked(Dock.Bottom), _content },
-        }).At(0, 1)]);
-        Root = Ui.Boxed(new DockPanel
-        {
-            Children =
-            {
-                Ui.Boxed(new DockPanel { Children = { x.Docked(Dock.Right), _title } }, "Bar", "BorderSoft", new Thickness(0, 0, 0, 1), new Thickness(12, 6, 4, 6)).Docked(Dock.Top),
-                Ui.Boxed(new ScrollViewer { Content = bar, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled },
-                         "Bar", lines: new Thickness(0, 0, 0, 1), padding: new Thickness(6, 4)).Docked(Dock.Top),
-                Ui.Boxed(_status, "Win", lines: new Thickness(0, 1, 0, 0), padding: new Thickness(10, 3)).Docked(Dock.Bottom),
-                body,
-            },
-        }, "Win", "Accent");
-        Root.BoxShadow = BoxShadows.Parse("0 10 40 0 #66000000");
+        AddTool("allow", "block", "cw.toggle_disallow", b => _ = Main.SetAllowScan([Key], !_c!.AllowScan));
+        AddTool("copy", "copy", "tb.copy", b => _ = Main.Guard(() => Main.CopyText(_c!.Host, 1)));
+        AddTool("print", "printer", "cw.print", b => PrintShown());
+        AddSep();
+        AddTool("close", "back", "cw.close", _ => Layer?.Close(), needsData: false);
     }
 
-    private void Tool(Action start) => _ = _main.Guard(() => Task.Run(start));
+    protected override bool Loaded => _c is not null;
+    protected override void Forget() => _c = null;
+    protected override void CatChosen(string id) => _lastCat = id;
 
-    public void Step(int d)
-    {
-        var i = _list.IndexOf(_guid) + d;
-        if (i < 0 || i >= _list.Count) return;
-        _guid = _list[i];
-        _c = null;                        // nothing may act on the previous computer meanwhile
-        _ = LoadAsync();
-    }
+    private void Tool(Action start) => _ = Main.Guard(() => Task.Run(start));
 
-    public async Task LoadAsync()
+    public override async Task LoadAsync()
     {
-        var guid = _guid;
+        var guid = Key;
         JsonObject? data = null;
-        await _main.Guard(async () => data = await Task.Run(() => J.Obj(_main.Service.Computer(guid))));
-        if (data is null || guid != _guid) return;
+        await Main.Guard(async () => data = await Task.Run(() => J.Obj(Main.Service.Computer(guid))));
+        if (data is null || guid != Key) return;
         _c = new Comp(data);
         Draw(_c);
     }
@@ -148,43 +92,23 @@ internal sealed class ComputerWindow
 
     private void Draw(Comp c)
     {
-        var i = _list.IndexOf(_guid);
-        _title.Text = T("cw.title", ("name", c.Name), ("i", i + 1), ("n", _list.Count));
-        _tools["prev"].IsEnabled = i > 0;
-        _tools["next"].IsEnabled = i < _list.Count - 1;
-        _tools["scan"].IsEnabled = _tools["ping"].IsEnabled = !_main.State.JobRunning && c.AllowScan;
-        _tools["events"].IsEnabled = _tools["mmc"].IsEnabled = c.Online == true;
-        _tools["events"].Tip(T(c.Online == true ? "cw.events_tip" : "cw.events_offline"));
-        _tools["mmc"].Tip(T(c.Online == true ? "cw.mmc_tip" : "cw.mmc_offline"));
-        _tools["allow"].Content = Ui.ToolButton(c.AllowScan ? "block" : "scan", T(c.AllowScan ? "cw.toggle_disallow" : "cw.toggle_allow"), _ => { }).Content is Control inner ? Detach(inner) : null;
+        DrawTitle("cw.title", "name", c.Name);
+        Tools["scan"].IsEnabled = Tools["ping"].IsEnabled = !Main.State.JobRunning && c.AllowScan;
+        Tools["events"].IsEnabled = Tools["mmc"].IsEnabled = c.Online == true;
+        Tools["events"].Tip(T(c.Online == true ? "cw.events_tip" : "cw.events_offline"));
+        Tools["mmc"].Tip(T(c.Online == true ? "cw.mmc_tip" : "cw.mmc_offline"));
+        Tools["allow"].Content = Ui.ToolButton(c.AllowScan ? "block" : "scan", T(c.AllowScan ? "cw.toggle_disallow" : "cw.toggle_allow"), _ => { }).Content is Control inner ? Detach(inner) : null;
 
-        _drawing = true;
-        var cats = Cats.Select(x =>
-        {
-            var n = Count(c, x.Id);
-            var dim = n == 0 && x.Id != "tags";
-            var row = new DockPanel { Margin = new Thickness(8, 3) };
-            if (n > 0) row.Children.Add(Ui.Text(n.ToString(Culture), "faint", 12).Docked(Dock.Right));
-            var label = Ui.Text(T("cw.cat." + x.Id));
-            if (dim) label.Res(TextBlock.ForegroundProperty, "Disabled");
-            row.Children.Add(Ui.Row(7, Ui.Icon(x.Icon, 18, dim), label));
-            return new ListBoxItem { Content = row, Tag = x.Id };
-        }).ToList();
-        _cats.ItemsSource = cats;
-        _cats.SelectedItem = cats.Find(x => (string)x.Tag! == _cat);
-        _drawing = false;
+        DrawCats(Cats.Select(x => (x.Id, x.Icon, T("cw.cat." + x.Id), Count(c, x.Id), x.Id == "tags")));
 
-        var (cls, text) = c.ScanStatus(_main.State.Phase(c));
-        _head.Content = new DockPanel
-        {
-            Children = { Ui.Row(12, Ui.Online(c), Ui.Text(text, cls)).Docked(Dock.Right), Ui.Row(10, Ui.Icon(c.IsServer ? "server" : "computer", 30, c.Online == false), Ui.Text(c.Name, size: 15)) },
-        };
+        var (cls, text) = c.ScanStatus(Main.State.Phase(c));
+        DrawHead(c.IsServer ? "server" : "computer", c.Online == false, Ui.Text(c.Name, size: 15), null, Ui.Row(12, Ui.Online(c), Ui.Text(text, cls)));
         var err = c.S("collect_error");
-        _msg.Content = !c.AllowScan ? Ui.Callout(T("cw.scan_disabled"))
+        Message.Content = !c.AllowScan ? Ui.Callout(T("cw.scan_disabled"))
             : c.ScanState == "failed" ? Ui.Callout(T("cw.scan_failed", ("err", err)), "warn", bad: true)
             : c.ScanState == "partial" ? Ui.Callout(T("cw.partial", ("err", err)), "warn")
             : c.S("collected_at").Length == 0 ? Ui.Callout(T("cw.never")) : null;
-        _status.Text = c.S("collected_at") is { Length: > 0 } at ? $"{T("f.success")}: {Fmt.Date(at)}" : "";
+        Status.Text = c.S("collected_at") is { Length: > 0 } at ? $"{T("f.success")}: {Fmt.Date(at)}" : "";
         DrawContent();
     }
 
@@ -195,13 +119,31 @@ internal sealed class ComputerWindow
         return c;
     }
 
-    private void DrawContent()
+    protected override void DrawContent()
     {
-        if (_c is { } c) _content.Content = _cat == "computer" ? Fields(c) : new Border { Padding = new Thickness(12, 8, 12, 12), Child = CatPage(c) };
+        NewPage();
+        if (_c is { } c) Content.Content = Cat == "computer" ? Fields(c) : new Border { Padding = new Thickness(12, 8, 12, 12), Child = CatPage(c) };
+    }
+
+    public override void PrintShown() => _ = Main.Guard(Print);
+
+    /// <summary>The shown page as a PDF, opened in the program Windows opens PDF files with: it is printed (or kept) from there.</summary>
+    private async Task Print()
+    {
+        if (_c is not { } c) return;
+        string[] sub =
+        [
+            string.Join(" · ", new[] { c.S("dns_hostname"), string.Join('/', c.Ou.Split('/').Skip(1)), c.S("description") }.Where(x => x.Length > 0)),
+            $"{T("f.online")}: {Fmt.YesNo(c.Online)} · {T("col.scan_status")}: {c.ScanStatus(null).Text}" + (c.S("collected_at") is { Length: > 0 } at ? $" · {T("col.scanned")}: {Fmt.Date(at)}" : ""),
+            Filter.Length > 0 ? T("pr.filtered", ("q", Filter)) : "",
+        ];
+        List<PrintContent> parts = [.. Printable.Select(p => p())];
+        string title = T("cw.cat." + Cat), when = T("pr.printed", ("when", Fmt.Date(DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture))));
+        await Main.OpenPdf(c.Name, await Task.Run(() => PrintPdf.Render(c.Name, title, sub, when, parts)));
     }
 
     // ------------------------------------------------------------------ the "Computer" page
-    private static ScrollViewer Fields(Comp c)
+    private ScrollViewer Fields(Comp c)
     {
         string S(string k) => c.S(k);
         string I(string k) => c.I(k);
@@ -212,18 +154,17 @@ internal sealed class ComputerWindow
         var sec = c.Data["security"];
         StackPanel left = new(), right = new();
         var at = left;
-        void Head(string key) => at.Children.Add(Ui.Text(T(key), "fsec"));
+        List<string[]> print = [];
+        Printable.Add(() => new PrintContent(null, print));
+        void Head(string key)
+        {
+            at.Children.Add(Section(key));
+            print.Add([T(key)]);
+        }
         void F(string key, string value, string cls = "", string prefix = "", bool mono = false, bool wrap = false)
         {
-            var label = new TextBlock { Text = prefix + T(key), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }.Tip(T(key));
-            var text = new SelectableTextBlock { Text = value, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis }.Cls(mono ? "mono" : "").Tip(value);
-            if (cls.Length > 0) text.Res(TextBlock.ForegroundProperty, cls switch { "st-ok" => "Ok", "st-bad" => "Bad", "st-warn" => "Warn", "muted" => "Muted", _ => "Faint" });
-            Control shown = key == "f.online" ? Ui.Online(c) : text;
-            var box = Ui.Boxed(shown, "Field", "FieldBorder", padding: new Thickness(6, 2));
-            box.MinHeight = 23;
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("196,*"), ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 4) };
-            row.Children.AddRange([label, box.At(0, 1)]);
-            at.Children.Add(row);
+            print.Add([(prefix.Length > 0 ? "- " : "") + T(key), key == "f.online" ? Fmt.YesNo(c.Online) : value]);
+            at.Children.Add(key == "f.online" ? Field(T(key), Ui.Online(c)) : Field(prefix + T(key), value, cls, mono, wrap));
         }
         Head("cw.general");
         F("f.name", c.Name); F("f.description", S("description")); F("f.host", S("dns_hostname")); F("f.added", D(S("added")));
@@ -257,18 +198,16 @@ internal sealed class ComputerWindow
         if (I("collected_via") == "file") F("f.via", T("v.via_file"));
         F("f.reach", D(S("scanned_at"))); F("f.ports", string.Join(", ", c.Ports.Select(p => $"{p} {Fmt.Ports.GetValueOrDefault(p)}".Trim())));
 
-        var form = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 26, Margin = new Thickness(12, 0, 16, 14) };
-        form.Children.AddRange([left, right.At(0, 1)]);
-        return new ScrollViewer { Content = form };
+        return Form(left, right);
     }
 
     // ------------------------------------------------------------------ the other pages
     private Control CatPage(Comp c)
     {
-        switch (_cat)
+        switch (Cat)
         {
             case "ad_groups":
-                return List(Texts(c.Data["member_of"]), false, new("t.group", g => g.Split(',')[0] is var n && n.StartsWith("CN=", StringComparison.OrdinalIgnoreCase) ? n[3..] : n), new("t.dn", g => g));
+                return List(Texts(c.Data["member_of"]), false, new("t.group", GroupName), new("t.dn", g => g));
             case "apps":
                 return List(Items(c, "apps"), true, F("t.app", "name"), F("t.version", "version"), F("t.publisher", "publisher"), new("t.installed_on", a => InstallDate(a.S("installed"))), F("t.arch", "arch"));
             case "disks":
@@ -304,14 +243,15 @@ internal sealed class ComputerWindow
                     Children =
                     {
                         hint.Docked(Dock.Bottom),
-                        List(rows, true, new("t.time", l => Fmt.Date(l.S("time"))), new("t.account", l => WithDomain(l, "user")), new("t.event", l => T("ev." + (l.S("event") is { Length: > 0 } e ? e : "logon"))),
-                             new("t.logon_type", l => l.S("type").Length == 0 ? "" : T("lt." + l.S("type"))), new("t.session", l => len.TryGetValue(l, out var s) ? Fmt.Uptime(s) : ""), F("t.source_ip", "ip")),
+                        List(rows, true, new("t.time", l => Fmt.Date(l.S("time"))), new("t.account", l => WithDomain(l, "user")), new("t.event", LogonEvent),
+                             new("t.logon_type", LogonType), new("t.session", l => len.TryGetValue(l, out var s) ? Fmt.Uptime(s) : ""), F("t.source_ip", "ip")),
                     },
                 };
             case "ports":
                 return List(c.Ports.Select(p => p.ToString(CultureInfo.InvariantCulture)).ToList(), false, new("t.port", p => p), new("t.service_name", p => Fmt.Ports.GetValueOrDefault(int.Parse(p, CultureInfo.InvariantCulture))));
             case "collections":
                 var links = new StackPanel { Spacing = 6 };
+                Printable.Add(() => new PrintContent([T("cw.cat.collections")], [.. J.Rows(c.Data["fleets"]).Select(f => new[] { f.S("name") })]));
                 foreach (var f in J.Rows(c.Data["fleets"]))
                 {
                     var link = Ui.Row(6, Ui.Icon("coll_dyn"), Ui.Text(f.S("name")).Res(TextBlock.ForegroundProperty, "Link"));
@@ -319,7 +259,7 @@ internal sealed class ComputerWindow
                     links.Children.Add(link.Clickable(() =>
                     {
                         Layer?.Close();
-                        _main.Go("f:" + f.S("id"));
+                        Main.Go("f:" + f.S("id"));
                     }));
                 }
                 return links.Children.Count > 0 ? links : Ui.Empty(T("tree.none"));
@@ -328,7 +268,7 @@ internal sealed class ComputerWindow
         }
     }
 
-    private static Col<JsonObject> F(string header, string key) => new(header, o => o.S(key));
+    internal static string GroupName(string dn) => dn.Split(',')[0] is var n && n.StartsWith("CN=", StringComparison.OrdinalIgnoreCase) ? n[3..] : n;
     private static string WithDomain(JsonObject o, string name) => o.S("domain") is { Length: > 0 } d ? $"{d}\\{o.S(name)}" : o.S(name);
     private static string InstallDate(string d) => d.Length == 8 && d.All(char.IsAsciiDigit) ? $"{d[..4]}-{d[4..6]}-{d[6..]}" : d;
     private static double Used(JsonObject d) => d.Num("size_gb") is { } size and > 0 ? Math.Round(100 - (d.Num("free_gb") ?? 0) / size * 100) : 0;
@@ -336,26 +276,9 @@ internal sealed class ComputerWindow
     private static string MonitorName(JsonObject m) => m.S("name") is { Length: > 0 } n ? n : Conn(m) == InternalPanel ? T("t.internal") : m.S("product_code");
     private static string Connection(JsonObject m) => Conn(m) is not { } v ? "" : v == InternalPanel ? T("t.internal") : Connections.GetValueOrDefault(v) ?? m.S("connection");
 
-    /// <summary>A table (headers are text keys), with a filter box over the long ones.</summary>
-    private static Control List<TRow>(IReadOnlyList<TRow> rows, bool filterable, params Col<TRow>[] cols) where TRow : class
-    {
-        if (rows.Count == 0) return Ui.Empty(T("cw.no_data"));
-        var table = new Table<TRow>([.. cols.Select(c => c with { Header = T(c.Header) })]);
-        table.Show(rows);
-        if (!filterable) return table.View;
-        var box = Ui.Search(T("cw.filter"), 260);
-        var count = Ui.Text($"{rows.Count} / {rows.Count}", "faint");
-        box.TextChanged += (_, _) =>
-        {
-            var q = (box.Text ?? "").Trim();
-            var shown = q.Length == 0 ? rows : [.. rows.Where(r => cols.Any(c => (c.Text(r) ?? "").Contains(q, StringComparison.CurrentCultureIgnoreCase)))];
-            count.Text = $"{shown.Count} / {rows.Count}";
-            table.Show(shown);
-        };
-        var tools = Ui.Row(8, box, count);
-        tools.Margin = new Thickness(0, 0, 0, 8);
-        return new DockPanel { Children = { tools.Docked(Dock.Top), table.View } };
-    }
+    /// <summary>A logon history row: a logon (no "event") or a session event (logoff, lock, disconnect, reconnect).</summary>
+    internal static string LogonEvent(JsonObject l) => T("ev." + (l.S("event") is { Length: > 0 } e ? e : "logon"));
+    internal static string LogonType(JsonObject l) => l.S("type").Length == 0 ? "" : T("lt." + l.S("type"));
 
     /// <summary>Seconds of each local / Remote Desktop / cached logon: up to the same user's next logoff, unless a new session
     /// of that user starts first (a second logon within 10 s is the same one: Windows writes one per token).</summary>
@@ -383,12 +306,13 @@ internal sealed class ComputerWindow
 
     private StackPanel TagsPage(Comp c)
     {
-        void Retag(string[]? add, string[]? remove) => _ = _main.Guard(async () =>
+        void Retag(string[]? add, string[]? remove) => _ = Main.Guard(async () =>
         {
-            await Task.Run(() => _main.Service.Tag([c.Guid], add, remove));
-            await _main.Reload();
+            await Task.Run(() => Main.Service.Tag([c.Guid], add, remove));
+            await Main.Reload();
             await LoadAsync();
         });
+        Printable.Add(() => new PrintContent([T("cw.cat.tags")], [.. c.Tags.Select(t => new[] { t })]));
         var chips = new WrapPanel();
         foreach (var tag in c.Tags)
         {
@@ -397,7 +321,7 @@ internal sealed class ComputerWindow
             chips.Children.Add(Ui.Row(0, Ui.Chip(tag), x));
         }
         if (c.Tags.Count == 0) chips.Children.Add(Ui.Text(T("tag.none"), "muted"));
-        var box = _main.TagBox();
+        var box = Main.TagBox();
         box.Width = 240;
         box.PlaceholderText = T("tag.add");
         void Add()
@@ -447,7 +371,7 @@ internal sealed class ComputerWindow
         var field = Ui.Field(T("bl.password"), pw);
         var host = new ContentControl();
         var body = Ui.Col(10, Ui.Callout(T("bl.reauth"), "shield"), field);
-        if (_main.Service.IsDemo) body.Children.Add(Ui.Text(T("bl.demo_hint"), "faint"));
+        if (Main.Service.IsDemo) body.Children.Add(Ui.Text(T("bl.demo_hint"), "faint"));
         body.Children.Add(host);
         DispatcherTimer? timer = null;
         void Wipe()
@@ -457,7 +381,7 @@ internal sealed class ComputerWindow
         }
         Button? show = null;
         Layer? layer = null;
-        void Go() => _ = _main.Guard(async () =>
+        void Go() => _ = Main.Guard(async () =>
         {
             var password = pw.Text ?? "";
             pw.Text = "";
@@ -465,7 +389,7 @@ internal sealed class ComputerWindow
             JsonObject r;
             try
             {
-                r = J.Obj(await Task.Run(() => _main.Service.RevealBitlockerKey(c.Guid, id, password)));
+                r = J.Obj(await Task.Run(() => Main.Service.RevealBitlockerKey(c.Guid, id, password)));
             }
             catch (Exception exc) when (exc is not OutOfMemoryException)
             {
@@ -477,14 +401,14 @@ internal sealed class ComputerWindow
             var key = r.S("key");
             host.Content = Ui.Col(8, new SelectableTextBlock { Text = key, TextWrapping = TextWrapping.Wrap }.Cls("mono"),
                 Ui.Text(T("bl.key_meta", ("id", r.S("id")), ("when", Fmt.Date(r.S("collected_at")))), "faint", wrap: TextWrapping.Wrap),
-                Ui.Row(8, Ui.Btn(T("d.copy"), () => _ = _main.Guard(() => _main.CopyText(key, 1)), "copy"), Ui.Text(T("bl.logged"), "faint")));
+                Ui.Row(8, Ui.Btn(T("d.copy"), () => _ = Main.Guard(() => Main.CopyText(key, 1)), "copy"), Ui.Text(T("bl.logged"), "faint")));
             timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
             timer.Tick += (_, _) => Wipe();
             timer.Start();
         });
         pw.OnEnter(Go);
         show = Ui.Btn(T("bl.show"), Go, primary: true);
-        layer = _main.Dialog(T("bl.title", ("name", c.Name), ("drive", drive)), body, [Ui.Btn(T("d.close"), () => layer!.Close()), show], onClose: Wipe);
+        layer = Main.Dialog(T("bl.title", ("name", c.Name), ("drive", drive)), body, [Ui.Btn(T("d.close"), () => layer!.Close()), show], onClose: Wipe);
         Dispatcher.UIThread.Post(() => pw.Focus(), DispatcherPriority.Loaded);
     }
 }

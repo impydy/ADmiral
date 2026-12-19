@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using ADmiral.Core;
 using Row = System.Collections.Generic.Dictionary<string, object?>;
 
@@ -14,14 +13,14 @@ internal sealed class ServiceFixture : IDisposable
     public AdmiralService App { get; }
     public DemoDirectory Directory { get; }
 
-    public ServiceFixture(bool editable = false, Settings? settings = null, HttpMessageHandler? syncHandler = null, Store? store = null,
+    public ServiceFixture(bool editable = false, Settings? settings = null, Store? store = null,
                           SecretStore? secrets = null)
     {
         Directory = new DemoDirectory();
         settings ??= new Settings { Mode = "demo", DbPath = ":memory:", Language = "en" };
         App = new AdmiralService(settings, store ?? new Store(":memory:"), Directory,
                                  configPath: editable ? Temp.File("admiral.toml") : null, secrets: secrets,
-                                 syncHandler: syncHandler, applyProcessSettings: false)
+                                 applyProcessSettings: false)
         {
             DemoDelayScale = 0,
             RetryService = new UnsupportedRetryService(),
@@ -50,22 +49,6 @@ internal sealed class ServiceFixture : IDisposable
     {
         App.Dispose();
         Temp.Dispose();
-    }
-}
-
-/// <summary>Routes http://127.0.0.1:{port}/sync/v1/{op} to the service whose sync listens on that port (an in-memory
-/// "network" between service instances).</summary>
-internal sealed class ServiceSyncNet : HttpMessageHandler
-{
-    public Dictionary<int, SyncManager> Peers { get; } = [];
-
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        if (!Peers.TryGetValue(request.RequestUri!.Port, out var mgr)) throw new HttpRequestException("connection refused");
-        var op = request.RequestUri.AbsolutePath["/sync/v1/".Length..];
-        var body = request.Content!.ReadAsByteArrayAsync(cancellationToken).GetAwaiter().GetResult();
-        var r = mgr.Server.Handle(op, body, IPAddress.Loopback);
-        return Task.FromResult(new HttpResponseMessage((HttpStatusCode)r.Status) { Content = new ByteArrayContent(r.Body) });
     }
 }
 

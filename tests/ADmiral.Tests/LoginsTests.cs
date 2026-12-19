@@ -110,14 +110,12 @@ public sealed class LoginsTests : IDisposable
         Assert.Equal(["PC1"], r.OldScript!);                                  // named: its task still runs the old script
         Assert.Contains(store.Activity(), a => ((string?)a["detail"] ?? "").Contains("PC1", StringComparison.Ordinal)
                                                 && ((string?)a["detail"] ?? "").Contains(".tmp", StringComparison.Ordinal));
-        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(old));                                         // stays for the other ADmiral instances
         Assert.True(File.Exists(young));                                       // may still be written: next time
         Assert.True(File.Exists(other));
         Assert.Equal("regi", (string?)store.Items("g-pc1")["logons"][0]["user"]);
-        File.WriteAllText(old, "{half");                                       // a broken one is set aside, not read again
-        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddHours(-3));
-        Assert.Equal(1, Logins.ImportFolder(store, Cfg(folder)).Failed);
-        Assert.True(File.Exists(Path.ChangeExtension(old, ".bad")));
+        File.Move(old, Path.ChangeExtension(old, ".log"));                     // the old script renames it after all: the same file
+        Assert.Equal(0, Logins.ImportFolder(store, Cfg(folder)).Found);
     }
 
     [Fact]
@@ -125,7 +123,7 @@ public sealed class LoginsTests : IDisposable
     {
         // the script skips them on the computer...
         Assert.Contains("$domain -eq $env:COMPUTERNAME", Logins.RenderScript(@"\\srv\logins$"));
-        // ...and a file that still names one (an older script) is deleted without storing anything
+        // ...and a file that still names one (an older script) is read without storing anything
         using var store = InboxFixture.NewStore();
         var folder = _tmp.File("local");
         Directory.CreateDirectory(folder);
@@ -135,7 +133,6 @@ public sealed class LoginsTests : IDisposable
         File.WriteAllBytes(Path.Combine(folder, "3.log"), Entry("PC1", user: "anna", when: "2030-01-07T08:00:00.0000000Z"));
         var r = Logins.ImportFolder(store, Cfg(folder));
         Assert.Equal((3, 1, 2, 0), (r.Found, r.Imported, r.Local, r.Failed));
-        Assert.Empty(Directory.GetFiles(folder));
         var logons = store.Items("g-pc1")["logons"];
         Assert.Equal(before + 1, logons.Count);
         Assert.DoesNotContain(logons, l => (string?)l["user"] is "Administrator" or "helyi");
@@ -161,19 +158,19 @@ public sealed class LoginsTests : IDisposable
         File.WriteAllBytes(Path.Combine(folder, "1.log"), Entry("PC1", when: "2030-01-02T08:00:00.0000000Z"));
         File.WriteAllBytes(Path.Combine(folder, "2.log"), Entry("pc1", user: "bela", when: "2030-01-03T08:00:00.0000000Z"));   // case-insensitive
         File.WriteAllBytes(Path.Combine(folder, "3.log"), Entry("PC2", user: "cili", when: "2030-01-04T08:00:00.0000000Z"));
-        File.WriteAllBytes(Path.Combine(folder, "4.log"), Entry("GHOST-9"));                // not in the list: stays
-        File.WriteAllBytes(Path.Combine(folder, "5.log"), "{broken"u8.ToArray());           // invalid: renamed, not read again
+        File.WriteAllBytes(Path.Combine(folder, "4.log"), Entry("GHOST-9"));                // not in the list: waits
+        File.WriteAllBytes(Path.Combine(folder, "5.log"), "{broken"u8.ToArray());           // invalid: reported once
         File.WriteAllBytes(Path.Combine(folder, "6.tmp"), "half written"u8.ToArray());      // ignored
         var r = Logins.ImportFolder(store, Cfg(folder));
         Assert.Equal((5, 3, 1, 1), (r.Found, r.Imported, r.Unknown, r.Failed));
-        Assert.Equal(["4.log", "5.bad", "6.tmp"], Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(["1.log", "2.log", "3.log", "4.log", "5.log", "6.tmp"], Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         var got = store.Items("g-pc1")["logons"];
         Assert.Equal(before + 2, got.Count);
         Assert.Equal("bela", (string?)got[0]["user"]);                // newest first
         Assert.Equal("anna", (string?)got[1]["user"]);
         Assert.Equal("cili", (string?)store.Items("g-pc2")["logons"][0]["user"]);
         var again = Logins.ImportFolder(store, Cfg(folder));         // nothing new: no duplicates
-        Assert.Equal(0, again.Imported);
+        Assert.Equal((0, 0, 0, 0), (again.Found, again.Imported, again.Unknown, again.Failed));
         Assert.Equal(before + 2, store.Items("g-pc1")["logons"].Count);
         Assert.Contains(store.Activity(), a => (string?)a["action"] == "logins");
     }
@@ -186,7 +183,7 @@ public sealed class LoginsTests : IDisposable
         var r = Logins.ImportFolder(store, Cfg(_tmp.Path), new FakeOwner("S-1-5-21-9-9-9-1200", "CORP\\OTHERPC$"));
         Assert.Equal(0, r.Imported);
         Assert.Equal(1, r.Failed);
-        Assert.True(File.Exists(_tmp.File("x.bad")));
+        Assert.True(File.Exists(_tmp.File("x.log")));
         Assert.Empty(store.Items("g-pc1")["logons"]);
     }
 
@@ -206,6 +203,78 @@ public sealed class LoginsTests : IDisposable
         Assert.Equal(0, r.Imported);
     }
 
+    private static string Write(string folder, string computer, string user, double ageDays, string ext = ".log", string random = "0a1b2c3d")
+    {
+        var path = Path.Combine(folder, $"{computer}_20300102080000_4711_{random}{ext}");
+        File.WriteAllBytes(path, Entry(computer, user: user, when: "2030-01-02T08:00:00.0000000Z"));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-ageDays));
+        return path;
+    }
+
+    private static int Count(Store store, string user) => store.Items("g-pc1")["logons"].Count(l => (string?)l["user"] == user);
+
+    [Fact]
+    public void EveryInstanceReadsEveryFileOnce()
+    {
+        using Store a = InboxFixture.NewStore(), b = InboxFixture.NewStore();
+        var folder = Directory.CreateDirectory(_tmp.File("shared")).FullName;
+        Write(folder, "PC1", "egyik", 1);
+        Assert.Equal(1, Logins.ImportFolder(a, Cfg(folder)).Imported);
+        Assert.Equal(0, Logins.ImportFolder(a, Cfg(folder)).Found);
+        Write(folder, "PC1", "masik", 0, random: "ffffffff");
+        Assert.Equal(1, Logins.ImportFolder(a, Cfg(folder)).Found);                   // only the new one
+        Assert.Equal((2, 2), (Logins.ImportFolder(b, Cfg(folder)) is var r ? r.Found : 0, r.Imported));   // the other instance gets both
+        foreach (var s in new[] { a, b }) Assert.Equal((1, 1), (Count(s, "egyik"), Count(s, "masik")));
+        Assert.Equal(2, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
+    public void FilesAreDeletedAfterFifteenDays()
+    {
+        using var store = InboxFixture.NewStore();
+        var folder = Directory.CreateDirectory(_tmp.File("old")).FullName;
+        var keep = Write(folder, "PC1", "friss", 14.9);
+        var old = Write(folder, "PC2", "regi", 15.1);
+        var bad = Write(folder, "PC3", "x", 40, ".bad");
+        var ghost = Write(folder, "GHOST-9", "x", 20);
+        var foreign = Path.Combine(folder, "backup.log");                             // not written by the script: never deleted
+        File.WriteAllText(foreign, "something else");
+        File.SetLastWriteTimeUtc(foreign, DateTime.UtcNow.AddDays(-400));
+        var r = Logins.ImportFolder(store, Cfg(folder));
+        Assert.Equal((2, 3), (r.Imported, r.Deleted));                                // an old file is still read before it goes
+        Assert.Equal("regi", (string?)store.Items("g-pc2")["logons"][0]["user"]);
+        Assert.True(File.Exists(keep) && File.Exists(foreign));
+        Assert.False(File.Exists(old) || File.Exists(bad) || File.Exists(ghost));
+        File.SetLastWriteTimeUtc(keep, DateTime.UtcNow.AddDays(-16));                 // already read: only deleted
+        r = Logins.ImportFolder(store, Cfg(folder));
+        Assert.Equal((0, 1), (r.Found, r.Deleted));
+        Assert.Equal(1, Count(store, "friss"));
+    }
+
+    [Fact]
+    public void AFileWaitsForItsComputer()
+    {
+        using var store = InboxFixture.NewStore();
+        var folder = Directory.CreateDirectory(_tmp.File("wait")).FullName;
+        Write(folder, "NEW-PC", "uj", 1);
+        Assert.Equal(1, Logins.ImportFolder(store, Cfg(folder)).Unknown);
+        Assert.Equal(0, Logins.ImportFolder(store, Cfg(folder)).Found);               // not read again...
+        store.Execute("INSERT INTO computers (guid, name, ad_synced_at) VALUES ('g-new', 'NEW-PC', ?)", Db.UtcNow());
+        Assert.Equal(1, Logins.ImportFolder(store, Cfg(folder)).Imported);            // ...until the computer is in the list
+        Assert.Equal("uj", (string?)store.Items("g-new")["logons"][0]["user"]);
+        Assert.Equal(0, Logins.ImportFolder(store, Cfg(folder)).Found);
+    }
+
+    [Fact]
+    public void AForgedFileAgesOutToo()
+    {
+        using var store = InboxFixture.NewStore();
+        var old = Write(_tmp.Path, "PC1", "x", 30);
+        var r = Logins.ImportFolder(store, Cfg(_tmp.Path), new FakeOwner("S-1-5-21-9-9-9-1200", "CORP\\OTHERPC$"));
+        Assert.Equal((0, 1), (r.Imported, r.Failed));                                 // a forged file is not imported, but it ages out too
+        Assert.False(File.Exists(old));
+    }
+
     [Fact]
     public void UnreadableFolderIsReported()
     {
@@ -222,7 +291,7 @@ public sealed class LoginsTests : IDisposable
         using (var f = File.Create(_tmp.File("big.log"))) f.SetLength(Logins.MaxBytes + 1);
         var r = Logins.ImportFolder(store, Cfg(_tmp.Path));
         Assert.Equal(1, r.Failed);
-        Assert.True(File.Exists(_tmp.File("big.bad")));
+        Assert.Equal(0, Logins.ImportFolder(store, Cfg(_tmp.Path)).Failed);           // once
     }
 
     [Fact]

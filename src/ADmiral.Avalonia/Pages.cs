@@ -13,7 +13,7 @@ using static ADmiral.Ui.Strings;
 
 namespace ADmiral.Ui;
 
-// The pages right of the rail: overview, devices (grid, collection lists, activity log) and a notice on the pages that are not ported yet.
+// The pages right of the rail: overview and devices (grid, collection lists, activity log).
 internal sealed partial class MainWindow
 {
     private Table<Comp>? _grid;
@@ -25,17 +25,90 @@ internal sealed partial class MainWindow
     {
         _grid = null;
         _pageFilter = null;
+        _pageStatus = null;
         _list = [];
+        _pageNo++;
         _page.Content = State.Section switch
         {
             "overview" => OverviewPage(),
             "devices" => DevicesPage(),
             "settings" => OpenSettings(),
-            var s => Page(Ui.PageHead(RailGroups.SelectMany(g => g.Items).FirstOrDefault(i => i.Id == s).Icon ?? "info", T("nav." + s)), Ui.Empty(T("av.todo"))),
+            "users" => UsersPage(),
+            "printers" => PrintersPage(),
+            "software" => SoftwarePage(),
+            "vulns" => VulnsPage(),
+            "winupdates" => WinUpdatesPage(),
+            "deployments" => DeploymentsPage(),
+            "chains" => ChainsPage(),
+            "packages" => PackagesPage(),
+            "remote" => RemotePage(),
+            "message" => MessagePage(),
+            _ => OverviewPage(),
         };
         UpdateStatus();
         UpdateToolbar();
     }
+
+    // ------------------------------------------------------------------ parts of the pages
+    private readonly Dictionary<string, string> _filters = [];
+    private string? _pageStatus;
+    private int _pageNo;
+
+    /// <summary>The text at the left of the status bar while this page is open.</summary>
+    private void PageStatus(string text)
+    {
+        _pageStatus = text;
+        UpdateStatus();
+    }
+
+    /// <summary>A container whose content fills it.</summary>
+    public static ContentControl Host(Control? content = null) =>
+        new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, Content = content };
+
+    /// <summary>Load in the background, then draw - unless another page (or a newer drawing of this one) took over.</summary>
+    private async Task LoadPage<TData>(Func<TData> load, Action<TData> draw)
+    {
+        var no = _pageNo;
+        await Guard(async () =>
+        {
+            var data = await Task.Run(load);
+            if (no == _pageNo) draw(data);
+        });
+    }
+
+    /// <summary>A text box whose text is kept for the session; <paramref name="changed"/> follows the typing with a short delay.</summary>
+    private TextBox FilterBox(string id, string placeholder, Action changed, double width = 240)
+    {
+        var box = Ui.Search(placeholder, width);
+        box.Text = _filters.GetValueOrDefault(id, "");
+        var wait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        wait.Tick += (_, _) =>
+        {
+            wait.Stop();
+            changed();
+        };
+        box.TextChanged += (_, _) =>
+        {
+            if (_filters.GetValueOrDefault(id, "") == (box.Text ?? "")) return;
+            _filters[id] = box.Text ?? "";
+            wait.Stop();
+            wait.Start();
+        };
+        return _pageFilter = box;
+    }
+
+    private bool Passes(string filter, params string?[] fields)
+    {
+        var q = _filters.GetValueOrDefault(filter, "").Trim();
+        return q.Length == 0 || string.Join(' ', fields).Contains(q, StringComparison.CurrentCultureIgnoreCase);
+    }
+
+    /// <summary>A table whose sorting is remembered under <paramref name="store"/>.</summary>
+    private (string, int)? StoredSort(string store, string key, int dir = 1) => State.Store.Get(store, new SortBy(key, dir)) is var s ? (s.Key, s.Dir) : null;
+
+    /// <summary>CSV for Excel: BOM, semicolons, CRLF; no cell can start a formula.</summary>
+    private static string Csv(IEnumerable<string> header, IEnumerable<IEnumerable<string>> rows) =>
+        "\uFEFF" + string.Join("\r\n", rows.Prepend(header).Select(r => string.Join(';', r.Select(Report.CsvField)))) + "\r\n";
 
     private static DockPanel Page(Control head, Control body) => new() { Children = { head.Docked(Dock.Top), body } };
 
@@ -44,17 +117,19 @@ internal sealed partial class MainWindow
     {
         var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         _ = Guard(async () => host.Content = OverviewBody(J.Obj(await Task.Run(Service.Summary))));
-        return Page(Ui.PageHead("home", T("tree.welcome")), Ui.Boxed(new ScrollViewer { Content = host, Padding = new Thickness(24, 20) }));
+        return Page(Ui.PageHead("home", T("tree.welcome")), Ui.Boxed(host, padding: new Thickness(20, 12)));
     }
 
-    private StackPanel OverviewBody(JsonObject s)
+    /// <summary>Everything fits the window: the lists at the bottom show as many rows as there is room for.</summary>
+    private Panel OverviewBody(JsonObject s)
     {
         var body = new StackPanel();
-        var lead = Ui.Text(T("w.sub"), "muted", wrap: TextWrapping.Wrap);
+        var lead = Ui.Text(T("w.sub"), "muted").Tip(T("w.sub"));
+        lead.TextTrimming = TextTrimming.CharacterEllipsis;
         body.Children.Add(new DockPanel
         {
-            Margin = new Thickness(0, 0, 0, 12),
-            Children = { new SvgView(Svg.File("logo.svg"), 72) { Margin = new Thickness(0, 0, 16, 0) }.Docked(Dock.Left), new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4, Children = { Ui.Text(T("w.title"), size: 22), lead } } },
+            Margin = new Thickness(0, 0, 0, 10),
+            Children = { new SvgView(Svg.File("logo.svg"), 44) { Margin = new Thickness(0, 0, 12, 0) }.Docked(Dock.Left), new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(T("w.title"), size: 18), lead } } },
         });
         double N(string k) => s.Num(k) ?? 0;
         var total = N("total");
@@ -72,14 +147,20 @@ internal sealed partial class MainWindow
             body.Children.Add(go);
             return body;
         }
-        var tiles = new TileGrid { MinTile = 150, Gap = 8, Margin = new Thickness(0, 0, 0, 18) };
+        var tiles = new TileGrid { Columns = 5, Gap = 6, Margin = new Thickness(0, 0, 0, 10) };
         foreach (var (key, label, node) in new[]
                  {
                      ("total", "computers", "all"), ("online", "online", "b:online"), ("offline", "offline", "b:offline"), ("unscanned", "unscanned", "b:unscanned"),
                      ("inventoried", "inventoried", "all"), ("scan_failed", "failed", "b:failed"), ("stale", "stale", "b:stale"),
                      ("pending_reboot", "reboot", "b:reboot"), ("low_disk", "lowdisk", "b:lowdisk"), ("smb1", "smb1", "b:smb1"),
                  })
-            tiles.Children.Add(new Border { Child = Ui.Col(0, Ui.Text(s.S(key), size: 24), Ui.Text(T("w." + label), "muted", 12, TextWrapping.Wrap)) }.Cls("tile").Clickable(() => Go(node)));
+        {
+            var number = Ui.Text(s.S(key), size: 17);
+            number.Margin = new Thickness(0, 0, 6, 0);
+            var name = Ui.Text(T("w." + label), "muted", 11.5).Tip(T("w." + label));
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            tiles.Children.Add(new Border { Child = new DockPanel { Children = { number.Docked(Dock.Left), name } }, Padding = new Thickness(7, 3) }.Cls("tile").Clickable(() => Go(node)));
+        }
         body.Children.Add(tiles);
 
         string When(string k) => s.S(k) is { Length: > 0 } d ? Fmt.Date(d) : T("v.never");
@@ -92,22 +173,21 @@ internal sealed partial class MainWindow
             health.Children.Add(new Border().Res(Border.BackgroundProperty, color).At(0, col++));
         }
         var line = Ui.Boxed(health);
-        line.Margin = new Thickness(0, 6, 0, 20);
+        line.Margin = new Thickness(0, 4, 0, 0);
         body.Children.Add(line);
 
-        var boxes = new TileGrid { MinTile = 340, Gap = 16 };
+        var boxes = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 12 };
         boxes.Children.Add(Bars(T("w.by_os"), s["by_os"], l => "os:" + l));
         var dom = State.DomainName;
-        boxes.Children.Add(Bars(T("w.by_ou"), s["by_ou"], l => l == "(root)" ? "ad" : $"ou:{dom}/{l}"));
-        body.Children.Add(boxes);
-        return body;
+        boxes.Children.Add(Bars(T("w.by_ou"), s["by_ou"], l => l == "(root)" ? "ad" : $"ou:{dom}/{l}").At(0, 1));
+        return new OverviewPanel(body, Service.Settings.ActivityMap ? ActivityBox() : null, boxes);
     }
 
     private Border Bars(string title, JsonNode? items, Func<string, string> node)
     {
         var rows = (items as JsonArray ?? []).OfType<JsonArray>().Select(a => (Label: J.Text(a[0]), N: (int)a[1]!)).Take(10).ToList();
         var max = Math.Max(1, rows.Select(r => r.N).DefaultIfEmpty(1).Max());
-        var list = new StackPanel { Spacing = 5, Margin = new Thickness(10, 8) };
+        var list = new FitRows { Spacing = 5, Margin = new Thickness(10, 8) };
         foreach (var (label, n) in rows)
         {
             var name = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis }.Cls("bl").Tip(label);
@@ -244,7 +324,7 @@ internal sealed partial class MainWindow
         "security" => c => Ui.Text(c.SecurityState.Text, c.SecurityState.Class).Tip(SecurityTip(c)),
         "last_logon" => c => Ui.Text(c.S("last_logon") is { Length: > 0 } d ? Fmt.Date(d) : T("v.never"), c.S("last_logon").Length == 0 ? "faint" : c.Data.Truthy("stale") ? "st-warn" : ""),
         "reboot" => c => Ui.Text(c.I("pending_reboot").Length == 0 ? "" : Fmt.YesNo(c.Inv.Truthy("pending_reboot")), c.Inv.Truthy("pending_reboot") ? "st-warn" : ""),
-        "tags" => c => Ui.Row(0, [.. c.Tags.Select(Ui.Chip)]),
+        "tags" => c => Ui.Row(0, [.. c.Tags.Select(t => Ui.Chip(t))]),
         _ => null,
     };
 
@@ -323,17 +403,130 @@ internal sealed partial class MainWindow
     }
 }
 
+/// <summary>The overview page below each other without scrolling: the head as high as it is, the activity box, and the lists in
+/// the rest (none when not even a few rows fit).</summary>
+internal sealed class OverviewPanel : Panel
+{
+    private const double Gap = 12, ListRoom = 130, LeastList = 90, MapRoom = 310;
+    private readonly Control _head, _lists;
+    private readonly Control? _map;
+
+    public OverviewPanel(Control head, Control? map, Control lists)
+    {
+        (_head, _map, _lists) = (head, map, lists);
+        lists.ClipToBounds = true;                                           // not the page: rounding may put a border 1 px outside
+        Children.AddRange(map is null ? [head, lists] : [head, map, lists]);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double w = availableSize.Width, all = availableSize.Height;
+        _head.Measure(new Size(w, double.PositiveInfinity));
+        var y = _head.DesiredSize.Height + Gap;
+        if (_map is not null)
+        {
+            var rest = Math.Max(0, all - y);
+            _map.Measure(new Size(w, Math.Min(rest, Math.Max(MapRoom, rest - ListRoom - Gap))));       // a long comparison leaves the lists some room
+            y += _map.DesiredSize.Height + Gap;
+        }
+        _lists.Measure(new Size(w, all - y is var left && left >= LeastList ? left : 0));
+        return new Size(double.IsInfinity(w) ? _head.DesiredSize.Width : w, Math.Min(all, y + _lists.DesiredSize.Height));
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        double y = 0;
+        foreach (var c in Children)
+        {
+            var h = Math.Min(c.DesiredSize.Height, Math.Max(0, finalSize.Height - y));
+            if (c == _lists && finalSize.Height - y < LeastList) h = 0;
+            c.Arrange(new Rect(0, y, finalSize.Width, h));
+            y += h + Gap;
+        }
+        return finalSize;
+    }
+}
+
+/// <summary>The first child at the left and the second at the right, or below it when both do not fit in one line.</summary>
+internal sealed class TwoSides : Panel
+{
+    private const double Gap = 12, LineGap = 6;
+
+    private bool OneLine(double width) => Children[0].DesiredSize.Width + Gap + Children[1].DesiredSize.Width <= width;
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        foreach (var c in Children) c.Measure(new Size(availableSize.Width, double.PositiveInfinity));
+        Size a = Children[0].DesiredSize, b = Children[1].DesiredSize;
+        return OneLine(availableSize.Width) ? new Size(a.Width + Gap + b.Width, Math.Max(a.Height, b.Height)) : new Size(Math.Max(a.Width, b.Width), a.Height + LineGap + b.Height);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        Size a = Children[0].DesiredSize, b = Children[1].DesiredSize;
+        var one = OneLine(finalSize.Width);
+        Children[0].Arrange(new Rect(0, 0, a.Width, one ? finalSize.Height : a.Height));
+        Children[1].Arrange(new Rect(Math.Max(0, finalSize.Width - b.Width), one ? 0 : a.Height + LineGap, b.Width, one ? finalSize.Height : b.Height));
+        return finalSize;
+    }
+}
+
+/// <summary>A column that shows only the children that fit as a whole.</summary>
+internal sealed class FitRows : Panel
+{
+    public double Spacing { get; init; }
+    internal int Shown { get; private set; }
+
+    public FitRows() => ClipToBounds = true;
+
+    private double Fit(double height)
+    {
+        double y = 0;
+        Shown = 0;
+        foreach (var c in Children)
+        {
+            var end = y + (Shown > 0 ? Spacing : 0) + c.DesiredSize.Height;
+            if (end > height + 0.5) break;
+            y = end;
+            Shown++;
+        }
+        return y;
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        foreach (var c in Children) c.Measure(new Size(availableSize.Width, double.PositiveInfinity));
+        return new Size(Children.Select(c => c.DesiredSize.Width).DefaultIfEmpty(0).Max(), Fit(availableSize.Height));
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        Fit(finalSize.Height);
+        double y = 0;
+        for (var i = 0; i < Children.Count; i++)
+        {
+            var c = Children[i];
+            c.Focusable = i < Shown;                                        // Tab does not stop on a row nobody sees
+            c.Arrange(i < Shown ? new Rect(0, y, finalSize.Width, c.DesiredSize.Height) : new Rect(0, finalSize.Height + 1000, finalSize.Width, c.DesiredSize.Height));
+            y += c.DesiredSize.Height + Spacing;
+        }
+        return finalSize;
+    }
+}
+
 /// <summary>CSS grid's repeat(auto-fill, minmax(MinTile, 1fr)): as many equal columns as fit.</summary>
 internal sealed class TileGrid : Panel
 {
     public double MinTile { get; init; } = 150;
+    /// <summary>Always this many columns; 0 = as many as fit.</summary>
+    public int Columns { get; init; }
     public double Gap { get; init; } = 8;
 
     private (int Cols, double Width) Layout(double width)
     {
         if (double.IsInfinity(width)) width = 1000;
-        var n = Math.Max(1, (int)((width + Gap) / (MinTile + Gap)));
-        if (MinTile > 200) n = Math.Min(n, Math.Max(1, Children.Count));          // big boxes fill the row (auto-fit)
+        var n = Columns > 0 ? Columns : Math.Max(1, (int)((width + Gap) / (MinTile + Gap)));
+        if (Columns == 0 && MinTile > 200) n = Math.Min(n, Math.Max(1, Children.Count));          // big boxes fill the row (auto-fit)
         return (n, (width - Gap * (n - 1)) / n);
     }
 
@@ -352,7 +545,12 @@ internal sealed class TileGrid : Panel
         foreach (var row in Children.Chunk(n))
         {
             var h = row.Max(c => c.DesiredSize.Height);
-            for (var i = 0; i < row.Length; i++) row[i].Arrange(new Rect(i * (w + Gap), y, w, h));
+            for (var i = 0; i < row.Length; i++) 
+            {
+                // whole pixels: rounded separately, position and width could put the last border outside
+                double x0 = Math.Floor(i * (w + Gap)), x1 = Math.Floor(i * (w + Gap) + w + 0.01);
+                row[i].Arrange(new Rect(x0, y, x1 - x0, h));
+            }
             y += h + Gap;
         }
         return finalSize;

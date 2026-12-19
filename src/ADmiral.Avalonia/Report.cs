@@ -26,8 +26,7 @@ internal sealed record ReportColumn(string Id, string Category, string LabelKey,
     public string Label => T(LabelKey);
 }
 
-/// <summary>The report (export) of the listed computers: columns, filter and file content, without any control (port of
-/// app.js "report (export) editor").</summary>
+/// <summary>The report (export) of the listed computers: columns, filter and file content, without any control.</summary>
 internal sealed partial class Report
 {
     public static readonly IReadOnlyList<string> DefaultColumns =

@@ -1,19 +1,13 @@
 #pragma warning disable CA1873 // log arguments are cheap here
-using System.Net;
-using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
 namespace ADmiral.Core;
 
-// The platform-independent part of the desktop launcher (port of the pure logic in admiral/desktop.py and
-// admiral/winservice.py): where the data folder is, the data-folder ACL rule, the per-launch token, the argument
-// parsing, which links the window may open, the JS bridge the page calls (window.pywebview.api.*) and the service
-// command line. The WinForms / WebView2 / Service Control Manager parts live in src/ADmiral.Desktop and only call this.
+// The platform-independent part of the program ADmiral.exe: where the data folder is, the data-folder ACL rule, the
+// argument parsing, which links the window may open and the service command line. The window and the Service Control
+// Manager parts live in src/ADmiral.Avalonia and only call this.
 
 /// <summary>What <see cref="DesktopLogic.DataDir"/> looks at (the real process, or a fake in tests).</summary>
 public sealed record DesktopEnv(string? ExeDir, Func<string, string?> GetEnv, bool IsWindows, string UserHome)
@@ -40,25 +34,6 @@ public sealed record DesktopArgs(bool SelfTest = false, bool UiTest = false, boo
     public bool Elevated { get; init; }
 }
 
-/// <summary>What the bridge needs from the window (WinForms in the app, a fake in tests).</summary>
-public interface IDesktopShell
-{
-    /// <summary>Show a "save as" dialog proposing <paramref name="suggestedName"/>; the chosen path or null (cancelled).</summary>
-    string? PickSaveFile(string suggestedName);
-
-    /// <summary>Open a folder in Explorer.</summary>
-    void OpenFolder(string path);
-
-    /// <summary>Open an already validated https link in the default browser.</summary>
-    void OpenUrl(Uri url);
-
-    /// <summary>Close the window.</summary>
-    void Quit();
-
-    /// <summary>The page's theme changed ("system", "light" or "dark"): repaint the window frame (title bar) to match.</summary>
-    void SetTheme(string theme);
-}
-
 public static partial class DesktopLogic
 {
     public const string AppName = "ADmiral";
@@ -79,7 +54,7 @@ public static partial class DesktopLogic
     public const string ServiceName = "ADmiralRetry";
     public const string ServiceDisplayName = "ADmiral";
     public const string ServiceDescription = "ADmiral: periodically retries the computers that were offline or whose inventory "
-                                             + "collection failed, and synchronises with the other ADmiral when that is enabled.";
+                                             + "collection failed.";
     public const string RetryServiceFlag = "--retry-service";
 
     /// <summary>SERVICE_STATUS.dwCurrentState -> name.</summary>
@@ -159,15 +134,6 @@ public static partial class DesktopLogic
 
     [GeneratedRegex(@"%([A-Za-z0-9_()]+)%")]
     private static partial Regex WinVarRe();
-
-    /// <summary>The WebView2 profile (history, storage): always private to the Windows user, never in a shared folder.</summary>
-    public static string WebViewDir(string home, DesktopEnv env)
-    {
-        ArgumentNullException.ThrowIfNull(env);
-        if (env.IsWindows && env.GetEnv("LOCALAPPDATA") is { Length: > 0 } local)
-            return Path.Combine(local, AppName, "webview");
-        return Path.Combine(home, "webview");
-    }
 
     /// <summary>Written by the installer next to the exe: the accounts it gave modify rights on the data folder (the
     /// installing user, <c>/DATAUSER=</c>, the retry-service account), one per line, as <c>DOMAIN\name</c> or <c>*SID</c>.
@@ -315,14 +281,6 @@ public static partial class DesktopLogic
     }
 
     // ------------------------------------------------------------------ start-up
-    /// <summary>A fresh per-launch API token: 32 random bytes, base64url (43 characters).</summary>
-    public static string NewToken()
-    {
-        Span<byte> raw = stackalloc byte[32];
-        RandomNumberGenerator.Fill(raw);
-        return Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
     /// <summary>Marks the elevated restart of the window (see <see cref="ElevationNeeded"/>).</summary>
     public const string ElevatedFlag = "--elevated";
 
@@ -405,21 +363,14 @@ public static partial class DesktopLogic
         return new AdmiralService(settings, configPath: cfg, secrets: secrets, applyProcessSettings: applyProcessSettings);
     }
 
-    /// <summary>The text of the start-up failure dialog (with a hint for a missing WebView2 runtime).</summary>
+    /// <summary>The text of the start-up failure dialog.</summary>
     public static string StartupFailureText(Exception exc, string home)
     {
         ArgumentNullException.ThrowIfNull(exc);
-        var all = exc.ToString();
-        var hint = "";
-        if (all.Contains("WebView2", StringComparison.OrdinalIgnoreCase))
-            hint = "\n\nADmiral needs the Microsoft Edge WebView2 Runtime. It is built into Windows 10/11; on Windows "
-                   + "Server install Microsoft's Evergreen WebView2 Runtime.\n"
-                   + "Az ADmiral ablakához a Microsoft Edge WebView2 Runtime szükséges (Windows Serveren telepítse az "
-                   + "„Evergreen WebView2 Runtime”-ot).";
-        return $"ADmiral could not start:\n\n{exc.Message}{hint}\n\nDetails: {Path.Combine(home, "logs", Diag.LogFile)}";
+        return $"ADmiral could not start:\n\n{exc.Message}\n\nDetails: {Path.Combine(home, "logs", Diag.LogFile)}";
     }
 
-    // ------------------------------------------------------------------ links and navigation
+    // ------------------------------------------------------------------ links
     /// <summary>True when <paramref name="url"/> is one of ADmiral's own links (https, an allow-listed host, or
     /// ADmiral's GitHub repository); <paramref name="uri"/> is then the normalized link to open.</summary>
     public static bool IsAllowedExternalUrl(string? url, out Uri? uri)
@@ -434,46 +385,6 @@ public static partial class DesktopLogic
         uri = u;
         return true;
     }
-
-    /// <summary>True when the window may navigate to <paramref name="url"/>: only the local API origin
-    /// (<paramref name="origin"/>, e.g. http://127.0.0.1:51234) and about:blank.</summary>
-    public static bool IsLocalOrigin(string? url, Uri origin)
-    {
-        ArgumentNullException.ThrowIfNull(origin);
-        if (string.IsNullOrEmpty(url)) return false;
-        if (url == "about:blank") return true;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
-        return u.Scheme == origin.Scheme && u.Port == origin.Port && u.UserInfo.Length == 0
-               && string.Equals(u.Host, origin.Host, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>What the window does with a navigation it is asked to make.</summary>
-    public enum NavigationAction
-    {
-        /// <summary>Stay: a page of the exact local origin.</summary>
-        Allow,
-        /// <summary>Cancel it and open the (allow-listed) link in the default browser.</summary>
-        OpenExternal,
-        /// <summary>Cancel it.</summary>
-        Refuse,
-    }
-
-    /// <summary>The decision for WebView2's NavigationStarting / FrameNavigationStarting. Only the exact local origin
-    /// stays in the window; the main frame never goes to about:blank (an injected meta refresh / script could blank
-    /// the app). Anything else is cancelled; an allow-listed ADmiral link is opened in the browser only when the user
-    /// clicked it - a meta refresh, a script or a frame is not a click, so it can never start the browser.</summary>
-    public static NavigationAction DecideNavigation(string? url, Uri origin, bool isUserInitiated, bool isMainFrame)
-    {
-        ArgumentNullException.ThrowIfNull(origin);
-        if (IsLocalOrigin(url, origin) && !(isMainFrame && url == "about:blank")) return NavigationAction.Allow;
-        if (isUserInitiated && isMainFrame && IsAllowedExternalUrl(url, out _)) return NavigationAction.OpenExternal;
-        return NavigationAction.Refuse;
-    }
-
-    /// <summary>True when a download comes from the local origin (or a blob: URL the local page created).</summary>
-    public static bool IsLocalDownload(string? url, Uri origin) =>
-        url is not null && (IsLocalOrigin(url, origin)
-                            || (url.StartsWith("blob:", StringComparison.Ordinal) && IsLocalOrigin(url[5..], origin)));
 
     // ------------------------------------------------------------------ the service command line
     /// <summary>Quote one argument for CommandLineToArgvW / the C runtime (backslashes before quotes doubled).</summary>
@@ -538,59 +449,13 @@ public static partial class DesktopLogic
         return a;
     }
 
-    // ------------------------------------------------------------------ the JS bridge (window.pywebview.api)
-    /// <summary>Methods the page may call (the same names the Python shell exposed).</summary>
-    public static readonly IReadOnlyList<string> BridgeMethods =
-        ["save_file", "save_binary", "quit", "open_data_folder", "open_logs_folder", "save_log_package", "remote_assist", "event_viewer", "computer_management", "open_url", "set_theme"];
-
-    // ------------------------------------------------------------------ the window frame (title bar)
-    /// <summary>Dark title bar? The ADmiral theme setting; "system" (or anything else) follows Windows' app mode.</summary>
-    public static bool TitleBarDark(string? theme, bool windowsDark) => theme switch
-    {
-        "dark" => true,
-        "light" => false,
-        _ => windowsDark,
-    };
-
-    /// <summary>Title bar background and text (0xRRGGBB): the page's --bar and --text colours (app.css), so the title
-    /// bar and the toolbar under it look like one surface (Windows 11; Windows 10 only switches light/dark).</summary>
+    // ------------------------------------------------------------------ the window frame, files
+    /// <summary>Title bar background and text (0xRRGGBB): the toolbar's colours (Theme.axaml), so the title bar and the
+    /// toolbar under it look like one surface (Windows 11; Windows 10 only switches light/dark).</summary>
     public static (int Caption, int Text) TitleBarColors(bool dark) => dark ? (0x2B2B2B, 0xE8E8E8) : (0xFFFFFF, 0x1B1B1B);
 
-    /// <summary>The window background behind the page while it loads (the page's --win colour).</summary>
-    public static int WindowBackColor(bool dark) => dark ? 0x1F1F1F : 0xF0F0F0;
-
-    /// <summary>Largest file the page may save through the bridge.</summary>
+    /// <summary>Largest log package that is saved.</summary>
     public const int MaxSaveBytes = 64 * 1024 * 1024;
-
-    /// <summary>The script injected into every document of the window: defines <c>window.pywebview.api.&lt;method&gt;()</c>
-    /// (each returns a Promise) on top of WebView2's postMessage. <paramref name="origin"/> = the only origin it runs on.</summary>
-    public static string BridgeScript(Uri origin)
-    {
-        ArgumentNullException.ThrowIfNull(origin);
-        var o = JsonSerializer.Serialize(origin.GetLeftPart(UriPartial.Authority));
-        var methods = JsonSerializer.Serialize(BridgeMethods);
-        return "(function () {\n"
-               + "  'use strict';\n"
-               + $"  if (window.top !== window || location.origin !== {o} || !window.chrome || !window.chrome.webview) return;\n"
-               + "  var wv = window.chrome.webview, seq = 0, pending = new Map();\n"
-               + "  wv.addEventListener('message', function (e) {\n"
-               + "    var m = e.data; if (!m || typeof m.id !== 'number' || !pending.has(m.id)) return;\n"
-               + "    var p = pending.get(m.id); pending.delete(m.id);\n"
-               + "    if (m.ok) p.resolve(m.result === undefined ? null : m.result); else p.reject(new Error(m.error || 'error'));\n"
-               + "  });\n"
-               + "  var api = {};\n"
-               + $"  {methods}.forEach(function (name) {{\n"
-               + "    api[name] = function () {\n"
-               + "      var args = Array.prototype.slice.call(arguments);\n"
-               + "      return new Promise(function (resolve, reject) {\n"
-               + "        var id = ++seq; pending.set(id, { resolve: resolve, reject: reject });\n"
-               + "        wv.postMessage({ id: id, method: name, args: args });\n"
-               + "      });\n"
-               + "    };\n"
-               + "  });\n"
-               + "  Object.defineProperty(window, 'pywebview', { value: Object.freeze({ api: Object.freeze(api) }), writable: false, configurable: false });\n"
-               + "})();\n";
-    }
 
     /// <summary>A suggested file name without any folder part or characters Windows refuses.</summary>
     public static string SafeFileName(string? name)
@@ -637,213 +502,4 @@ public static partial class DesktopLogic
 
     [GeneratedRegex(@"\A" + LogReport.IdPattern + @"\z")]
     private static partial Regex LogPackageIdRe();
-}
-
-/// <summary>Executes the page's bridge calls: <c>{"id": n, "method": "...", "args": [...]}</c> in,
-/// <c>{"id": n, "ok": true, "result": ...}</c> or <c>{"id": n, "ok": false, "error": "..."}</c> out.</summary>
-public sealed class DesktopBridge(IDesktopShell shell, string home, Action<string>? remoteAssist = null, Func<string?>? logFolder = null,
-                                  Action<string>? eventViewer = null, Action<string>? computerManagement = null)
-{
-    /// <summary>Handle one message from the page (already checked to come from the local origin). Never throws.</summary>
-    public string Handle(string json)
-    {
-        long? id = null;
-        try
-        {
-            if (json.Length > DesktopLogic.MaxSaveBytes / 3 * 4 + 64 * 1024) throw new ArgumentException("message too large");
-            var msg = JsonNode.Parse(json) as JsonObject ?? throw new ArgumentException("bad message");
-            id = msg["id"] is JsonValue v && v.TryGetValue<long>(out var n) ? n : throw new ArgumentException("bad message id");
-            var method = msg["method"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : "";
-            var args = msg["args"] as JsonArray ?? [];
-            string Arg(int i) => i < args.Count && args[i] is JsonValue av && av.TryGetValue<string>(out var s) ? s : "";
-            var result = Call(method, i => Arg(i));
-            return new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result is null ? null : JsonValue.Create(result) }.ToJsonString();
-        }
-        catch (Exception exc) when (exc is not OutOfMemoryException)
-        {
-            if (exc is not (ArgumentException or InvalidOperationException or JsonException))
-                Log.Logger.LogError(exc, "Desktop bridge call failed");
-            return new JsonObject { ["id"] = id, ["ok"] = false, ["error"] = exc.Message }.ToJsonString();
-        }
-    }
-
-    /// <summary>One bridge method; returns the saved path (save_*) or null.</summary>
-    public string? Call(string method, Func<int, string> arg)
-    {
-        ArgumentNullException.ThrowIfNull(arg);
-        switch (method)
-        {
-            case "save_file":
-                return SaveFile(arg(0), arg(1));
-            case "save_binary":
-                return SaveBinary(arg(0), arg(1));
-            case "quit":
-                shell.Quit();
-                return null;
-            case "open_url":
-                OpenUrl(arg(0));
-                return null;
-            case "set_theme":
-                var theme = arg(0);
-                if (theme is not ("system" or "light" or "dark")) throw new ArgumentException("theme must be 'system', 'light' or 'dark'");
-                shell.SetTheme(theme);
-                return null;
-            case "open_data_folder":
-                shell.OpenFolder(home);
-                return null;
-            case "open_logs_folder":
-                OpenLogsFolder(arg(0));
-                return null;
-            case "save_log_package":
-                return SaveLogPackage(arg(0));
-            case "remote_assist":
-                if (remoteAssist is null) throw new InvalidOperationException("Remote Assistance is not available");
-                remoteAssist(arg(0));
-                return null;
-            case "event_viewer":
-                if (eventViewer is null) throw new InvalidOperationException("The Event Viewer is not available");
-                eventViewer(arg(0));
-                return null;
-            case "computer_management":
-                if (computerManagement is null) throw new InvalidOperationException("Computer Management is not available");
-                computerManagement(arg(0));
-                return null;
-            default:
-                throw new ArgumentException($"unknown bridge method '{method}'");
-        }
-    }
-
-    public string? SaveFile(string filename, string content)
-    {
-        if (Encoding.UTF8.GetByteCount(content) > DesktopLogic.MaxSaveBytes) throw new ArgumentException("the file is too large");
-        var path = shell.PickSaveFile(DesktopLogic.SafeFileName(filename));
-        if (string.IsNullOrEmpty(path)) return null;
-        File.WriteAllText(path, content, new UTF8Encoding(false));          // newlines kept as given
-        return path;
-    }
-
-    /// <summary>Like <see cref="SaveFile"/> for binary content (e.g. an .xlsx), passed as base64.</summary>
-    public string? SaveBinary(string filename, string contentB64)
-    {
-        if (contentB64.Length > DesktopLogic.MaxSaveBytes / 3 * 4 + 4) throw new ArgumentException("the file is too large");
-        byte[] data;
-        try
-        {
-            data = Convert.FromBase64String(contentB64);
-        }
-        catch (FormatException exc)
-        {
-            throw new ArgumentException("not base64 content", exc);
-        }
-        var path = shell.PickSaveFile(DesktopLogic.SafeFileName(filename));
-        if (string.IsNullOrEmpty(path)) return null;
-        File.WriteAllBytes(path, data);
-        return path;
-    }
-
-    /// <summary>Open one of ADmiral's own links in the default browser (anything else is refused).</summary>
-    public void OpenUrl(string url)
-    {
-        if (!DesktopLogic.IsAllowedExternalUrl(url, out var uri)) throw new ArgumentException("this link is not allowed");
-        shell.OpenUrl(uri!);
-    }
-
-    /// <summary>Save one anonymized log package (<c>ADM-XXXX-XXXX</c>) as a .zip where the user picks. ADmiral runs as
-    /// administrator and its data folder is closed to the signed-in user, so Explorer cannot open the package folder
-    /// itself; the package holds no names, so a copy outside is fine. Returns the saved path (null = cancelled).</summary>
-    public string? SaveLogPackage(string packageId)
-    {
-        var zip = DesktopLogic.LogPackageZip(logFolder?.Invoke() ?? Diag.InstalledFolder, home, packageId);
-        var path = shell.PickSaveFile(packageId + ".zip");
-        if (string.IsNullOrEmpty(path)) return null;
-        File.WriteAllBytes(path, zip);
-        return path;
-    }
-
-    /// <summary>Open the log folder, or one anonymized package in it (<c>ADM-XXXX-XXXX</c>; nothing else is accepted).</summary>
-    public void OpenLogsFolder(string packageId)
-    {
-        var folder = DesktopLogic.LogsFolder(logFolder?.Invoke() ?? Diag.InstalledFolder, home, packageId);
-        if (Directory.Exists(folder)) shell.OpenFolder(folder);
-    }
-}
-
-/// <summary>Checks of a packaged build that need no window (<c>ADmiral.exe --self-test</c>) and of the real window
-/// (<c>--ui-test</c>).</summary>
-public static class DesktopChecks
-{
-    /// <summary>Evaluated in the real WebView2 window by --ui-test: did the page render and is the bridge reachable?</summary>
-    public const string UiProbe = """
-        (function () {
-          var tb = document.querySelector('#toolbar');
-          return JSON.stringify({
-            title: document.title,
-            toolbar_items: tb ? tb.querySelectorAll('button').length : 0,
-            tree_nodes: document.querySelectorAll('#tree .tn').length,
-            bridge: !!(window.pywebview && window.pywebview.api && typeof window.pywebview.api.save_file === 'function'),
-            error: (document.querySelector('.callout.bad') || {}).textContent || ''
-          });
-        })()
-        """;
-
-    /// <summary>(ready, ok) of one probe result: ready = the page is complete enough to judge, ok = the ui-test passes.</summary>
-    public static (bool Ready, bool Ok) UiProbeResult(string? json)
-    {
-        try
-        {
-            // ExecuteScriptAsync returns the JSON encoding of the script's value: here a JSON string holding JSON
-            var node = JsonNode.Parse(string.IsNullOrEmpty(json) ? "{}" : json);
-            if (node is JsonValue v && v.TryGetValue<string>(out var inner)) node = JsonNode.Parse(inner);
-            if (node is not JsonObject o) return (false, false);
-            static int Num(JsonNode? n) => n is JsonValue x && x.TryGetValue<int>(out var i) ? i : 0;
-            var ready = Num(o["tree_nodes"]) > 0 && Num(o["toolbar_items"]) > 0 && o["bridge"] is JsonValue b && b.TryGetValue<bool>(out var br) && br;
-            var error = o["error"] is JsonValue e && e.TryGetValue<string>(out var es) ? es : "";
-            var title = o["title"] is JsonValue t && t.TryGetValue<string>(out var ts) ? ts : "";
-            return (ready, ready && title == DesktopLogic.AppName && error.Length == 0);
-        }
-        catch (JsonException)
-        {
-            return (false, false);
-        }
-    }
-
-    /// <summary>The self-test's HTTP checks against a running API (<paramref name="baseUri"/>): status with the token,
-    /// the token enforced, the bundled UI.</summary>
-    public static async Task<List<(string Name, bool Ok)>> HttpChecksAsync(HttpClient http, Uri baseUri, string token, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(http);
-        var checks = new List<(string, bool)>();
-        async Task<(HttpStatusCode Status, string Body)> Get(string path, string tok)
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, path));
-            req.Headers.Add("X-ADmiral", "1");
-            req.Headers.Add("X-ADmiral-Token", tok);
-            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
-            return (resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        }
-        async Task Check(string name, Func<Task<bool>> body)
-        {
-            try { checks.Add((name, await body().ConfigureAwait(false))); }
-            catch (Exception exc) when (exc is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
-            {
-                Log.Logger.LogError("self-test {Name}: {Error}", name, exc.Message);
-                checks.Add((name, false));
-            }
-        }
-        await Check("api status", async () =>
-        {
-            var (st, body) = await Get("/api/status", token).ConfigureAwait(false);
-            return st == HttpStatusCode.OK && JsonNode.Parse(body)?["desktop"]?.GetValue<bool>() == true;
-        }).ConfigureAwait(false);
-        await Check("token enforced", async () => (await Get("/api/status", "wrong").ConfigureAwait(false)).Status == HttpStatusCode.Unauthorized).ConfigureAwait(false);
-        await Check("ui bundled", async () =>
-        {
-            var (st, body) = await Get("/", token).ConfigureAwait(false);
-            if (st != HttpStatusCode.OK || !body.Contains(DesktopLogic.AppName, StringComparison.Ordinal)) return false;
-            foreach (var f in new[] { "app.js", "i18n.js", "icons.js", "app.css" })
-                if ((await Get("/static/" + f, token).ConfigureAwait(false)).Status != HttpStatusCode.OK) return false;
-            return true;
-        }).ConfigureAwait(false);
-        return checks;
-    }
 }

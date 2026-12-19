@@ -8,5 +8,5 @@ ebben a mappában marad, a gépen máshova nem ír. A mappának írhatónak kell
 A jelszavak titkosítva tárolódnak, és csak azzal a Windows-fiókkal fejthetők vissza,
 amellyel elmentette őket.
 
-Követelmény: 64 bites Windows 10/11 vagy Server 2016+, Microsoft Edge WebView2 Runtime.
+Követelmény: 64 bites Windows 10/11 vagy Server 2016+.
 Felhasználói kézikönyv: a programban Súgó -> Felhasználói kézikönyv (F1).

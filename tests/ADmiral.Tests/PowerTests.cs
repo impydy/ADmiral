@@ -238,21 +238,17 @@ public sealed class PowerTests : IDisposable
     }
 
     [Fact]
-    public void PowerRouteValidatesAndStartsTheJob()
+    public void PowerValidatesAndStartsTheJob()
     {
-        using var w = new WebFixture();
-        var app = w.Fx.App;
+        using var f = new ServiceFixture();
+        var app = f.App;
         app.LocalNames = [];
         app.PowerSender = (_, _, _, _) => new RemoteRunResult(0, "", "", 0);
         var names = app.Computers().Take(2).Select(c => (string)c["name"]!).ToList();
-        Assert.Equal(422, w.Post("/api/power", new { ids = names, action = "format" }).Code());
-        Assert.Equal(422, w.Post("/api/power", new { ids = names }).Code());
-        Assert.Equal(400, w.Post("/api/power", new { ids = Array.Empty<string>(), action = "reboot" }).Code());
-        Assert.Equal(400, w.Post("/api/power", new { ids = names, action = "reboot", text = new string('x', 600) }).Code());
-        using var r = w.Post("/api/power", new { ids = names, action = "reboot", seconds = 4294967311L, text = "bye" });
-        Assert.Equal(202, r.Code());
-        var job = w.WaitJob(WebFixture.Json(r));
-        Assert.Equal("done", (string?)job["status"]);
-        Assert.Equal(2, (int)job["result"]!["ok"]!);
+        Assert.ThrowsAny<ArgumentException>(() => app.SendPower(names, [], "format"));
+        Assert.ThrowsAny<ArgumentException>(() => app.SendPower([], [], "reboot"));
+        Assert.ThrowsAny<ArgumentException>(() => app.SendPower(names, [], "reboot", text: new string('x', 600)));
+        var job = f.WaitJob(app.SendPower(names, [], "reboot", 3600, "bye").Id);
+        Assert.Equal("done", job.Status);
     }
 }

@@ -1,7 +1,7 @@
 ; ADmiral installer (Inno Setup 6).
 ;
 ; Build after the self-contained folder build (see packaging\build.ps1):
-;   dotnet publish src\ADmiral.Desktop -c Release -r win-x64 --self-contained -o dist\ADmiral
+;   dotnet publish src\ADmiral.Avalonia -c Release -r win-x64 --self-contained -o dist\ADmiral
 ;   ISCC packaging\installer.iss /DAppVersion=0.7.3 [/DSourceDir=<publish folder>]
 ;
 ; The installer always installs for all users (administrator rights, one UAC prompt):
@@ -60,7 +60,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
 OutputBaseFilename=ADmiral-Setup-{#VersionLabel}
-SetupIconFile=..\src\ADmiral.Web\wwwroot\admiral.ico
+SetupIconFile=..\src\ADmiral.Avalonia\Assets\admiral.ico
 UninstallDisplayIcon={app}\ADmiral.exe
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
@@ -77,12 +77,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "license-en.tx
 
 [CustomMessages]
 hu.LaunchApp=ADmiral indítása
-hu.WebView2Missing=Az ADmiral ablakához a Microsoft Edge WebView2 Runtime szükséges, ami nem található ezen a gépen.%n%nTelepítse a Microsofttól („Evergreen WebView2 Runtime”), majd indítsa el az ADmiralt.
-hu.WebView2Installing=Microsoft Edge WebView2 Runtime telepítése...
 hu.RemoveData=Törli az ADmiral adatait is (beállítások, adatbázis, napló)?%n%n%1%n%nA „Nem” megtartja őket egy későbbi újratelepítéshez.
 en.LaunchApp=Launch ADmiral
-en.WebView2Missing=ADmiral's window needs the Microsoft Edge WebView2 Runtime, which was not found on this computer.%n%nInstall it from Microsoft ("Evergreen WebView2 Runtime"), then start ADmiral.
-en.WebView2Installing=Installing Microsoft Edge WebView2 Runtime...
 en.RemoveData=Also delete ADmiral's data (settings, database, log)?%n%n%1%n%nChoose "No" to keep it for a later reinstall.
 
 [Tasks]
@@ -94,6 +90,79 @@ Type: files; Name: "{commonappdata}\ADmiral\ADmiral-Logins.ps1"
 ; the Python (PyInstaller) build of 0.5.x installed into the same folder
 Type: filesandordirs; Name: "{app}\_internal"
 Type: files; Name: "{app}\ADmiral.exe.config"
+; the window of 0.7.x and older (HTML pages in an embedded browser): its pages, its profile and the libraries only it
+; needed. Names, never {app}\*: a custom program folder may hold other files. What the new version has too is copied
+; again right after this.
+Type: filesandordirs; Name: "{app}\wwwroot"
+Type: filesandordirs; Name: "{localappdata}\ADmiral\webview"
+Type: files; Name: "{app}\ADmiral.Web.dll"
+Type: files; Name: "{app}\Microsoft.Web.WebView2.*.dll"
+Type: files; Name: "{app}\WebView2Loader.dll"
+Type: files; Name: "{app}\Microsoft.AspNetCore*.dll"
+Type: files; Name: "{app}\Microsoft.JSInterop.dll"
+Type: files; Name: "{app}\Microsoft.Net.Http.Headers.dll"
+Type: files; Name: "{app}\aspnetcorev2_inprocess.dll"
+Type: files; Name: "{app}\System.Windows.Forms*.dll"
+Type: files; Name: "{app}\System.Windows.Controls.Ribbon.dll"
+Type: files; Name: "{app}\System.Windows.Input.Manipulations.dll"
+Type: files; Name: "{app}\System.Windows.Presentation.dll"
+Type: files; Name: "{app}\Presentation*.dll"
+Type: files; Name: "{app}\PenImc_cor3.dll"
+Type: files; Name: "{app}\wpfgfx_cor3.dll"
+Type: files; Name: "{app}\D3DCompiler_47_cor3.dll"
+Type: files; Name: "{app}\vcruntime140_cor3.dll"
+Type: files; Name: "{app}\DirectWriteForwarder.dll"
+Type: files; Name: "{app}\ReachFramework.dll"
+Type: files; Name: "{app}\System.Printing.dll"
+Type: files; Name: "{app}\System.Xaml.dll"
+Type: files; Name: "{app}\UIAutomation*.dll"
+Type: files; Name: "{app}\WindowsFormsIntegration.dll"
+Type: files; Name: "{app}\Accessibility.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Caching.Abstractions.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Caching.Memory.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Configuration.Ini.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Configuration.KeyPerFile.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Configuration.Xml.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Diagnostics.HealthChecks.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Features.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.FileProviders.Composite.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.FileProviders.Embedded.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Http.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Identity.Core.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Identity.Stores.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Localization.Abstractions.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Localization.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Logging.TraceSource.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.ObjectPool.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Options.DataAnnotations.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.Validation.dll"
+Type: files; Name: "{app}\Microsoft.Extensions.WebEncoders.dll"
+Type: files; Name: "{app}\Microsoft.VisualBasic.Forms.dll"
+Type: files; Name: "{app}\Microsoft.Win32.Registry.AccessControl.dll"
+Type: files; Name: "{app}\Microsoft.Win32.SystemEvents.dll"
+Type: files; Name: "{app}\System.CodeDom.dll"
+Type: files; Name: "{app}\System.Configuration.ConfigurationManager.dll"
+Type: files; Name: "{app}\System.Design.dll"
+Type: files; Name: "{app}\System.Diagnostics.PerformanceCounter.dll"
+Type: files; Name: "{app}\System.DirectoryServices.dll"
+Type: files; Name: "{app}\System.Drawing.Common.dll"
+Type: files; Name: "{app}\System.Drawing.Design.dll"
+Type: files; Name: "{app}\System.Formats.Cbor.dll"
+Type: files; Name: "{app}\System.Formats.Nrbf.dll"
+Type: files; Name: "{app}\System.IO.Packaging.dll"
+Type: files; Name: "{app}\System.Private.Windows.Core.dll"
+Type: files; Name: "{app}\System.Private.Windows.GdiPlus.dll"
+Type: files; Name: "{app}\System.Resources.Extensions.dll"
+Type: files; Name: "{app}\System.Security.Cryptography.Pkcs.dll"
+Type: files; Name: "{app}\System.Security.Cryptography.Xml.dll"
+Type: files; Name: "{app}\System.Security.Permissions.dll"
+Type: files; Name: "{app}\System.Threading.RateLimiting.dll"
+Type: files; Name: "{app}\System.Windows.Extensions.dll"
+Type: files; Name: "{app}\runtimes\win-x64\native\WebView2Loader.dll"
+Type: dirifempty; Name: "{app}\runtimes\win-x64\native"
+Type: dirifempty; Name: "{app}\runtimes\win-x64"
+Type: dirifempty; Name: "{app}\runtimes"
 
 [Dirs]
 ; a custom /DIR= outside Program Files gets the same protection (see SecureAppDir: a fresh, protected DACL)
@@ -102,18 +171,14 @@ Name: "{app}"; Permissions: admins-full system-full users-readexec
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-#ifexist "MicrosoftEdgeWebview2Setup.exe"
-Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsWebView2
-#endif
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\ADmiral.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\ADmiral.exe"; Tasks: desktopicon
 
 [Run]
-#ifexist "MicrosoftEdgeWebview2Setup.exe"
-Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "{cm:WebView2Installing}"; Check: NeedsWebView2; Flags: waituntilterminated
-#endif
+; the firewall rule of the synchronisation that older versions had: nothing listens on that port any more
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""ADmiral sync"""; Flags: runhidden waituntilterminated
 Filename: "{app}\ADmiral.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -126,30 +191,8 @@ Type: files; Name: "{app}\admiral-data.txt"
 Type: files; Name: "{app}\admiral-datausers.txt"
 
 [Code]
-const
-  WebView2Key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-
 var
   ServiceWasRunning: Boolean;
-
-function HasVersion(Root: Integer; Key: String): Boolean;
-var
-  V: String;
-begin
-  Result := RegQueryStringValue(Root, Key, 'pv', V) and (V <> '') and (V <> '0.0.0.0');
-end;
-
-function WebView2Installed: Boolean;
-begin
-  Result := HasVersion(HKLM, 'SOFTWARE\WOW6432Node\' + WebView2Key)
-         or HasVersion(HKLM, 'SOFTWARE\' + WebView2Key)
-         or HasVersion(HKCU, 'Software\' + WebView2Key);
-end;
-
-function NeedsWebView2: Boolean;
-begin
-  Result := not WebView2Installed;
-end;
 
 function DefaultDataDir: String;
 begin
@@ -338,12 +381,6 @@ begin
     if ServiceWasRunning then
       Exec(ExpandConstant('{sys}\sc.exe'), 'start {#ServiceName}', '', SW_HIDE, ewNoWait, ResultCode);
   end;
-end;
-
-procedure CurPageChanged(CurPageID: Integer);
-begin
-  if (CurPageID = wpFinished) and NeedsWebView2 then
-    MsgBox(CustomMessage('WebView2Missing'), mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

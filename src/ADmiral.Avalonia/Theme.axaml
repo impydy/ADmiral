@@ -1,5 +1,5 @@
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- The look of wwwroot/app.css: the same colours (the CSS variable grid-line is GridLine here), sizes and classes. -->
+  <!-- The look of the window: colours (light and dark), sizes and classes. -->
   <Styles.Resources>
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
@@ -163,6 +163,10 @@
   <Style Selector="SelectableTextBlock.mono"><Setter Property="FontFamily" Value="Consolas, Cascadia Mono, DejaVu Sans Mono, monospace" /><Setter Property="FontSize" Value="12" /></Style>
   <Style Selector="TextBlock.fsec"><Setter Property="FontSize" Value="14" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="Margin" Value="0,14,0,6" /></Style>
 
+  <Style Selector="TextBlock.link"><Setter Property="Foreground" Value="{DynamicResource Link}" /><Setter Property="Cursor" Value="Hand" /></Style>
+  <Style Selector="TextBlock.link:pointerover, TextBlock.link:focus-visible"><Setter Property="TextDecorations" Value="Underline" /></Style>
+  <Style Selector="TextBox.mono"><Setter Property="FontFamily" Value="Consolas, Cascadia Mono, DejaVu Sans Mono, monospace" /></Style>
+
   <!-- scroll bars stay visible, as in the web UI -->
   <Style Selector="ScrollViewer"><Setter Property="AllowAutoHide" Value="False" /></Style>
   <Style Selector="ScrollBar, DataGrid /template/ ScrollBar"><Setter Property="AllowAutoHide" Value="False" /></Style>
@@ -202,6 +206,14 @@
   <Style Selector="Button.seg:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.tab:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{DynamicResource Hover}" /><Setter Property="Foreground" Value="{DynamicResource Text}" /></Style>
   <Style Selector="Button.seg.on /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{DynamicResource Sel}" /></Style>
   <Style Selector="Button.tab.on /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{DynamicResource Panel}" /><Setter Property="BorderBrush" Value="{DynamicResource Border}" /></Style>
+
+  <!-- cards over a table (vulnerabilities, deployments); rows that open (packages) -->
+  <Style Selector="Border.vcard"><Setter Property="Background" Value="{DynamicResource Panel}" /><Setter Property="BorderBrush" Value="{DynamicResource Border}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="4" /><Setter Property="Padding" Value="14,5" /><Setter Property="MinWidth" Value="96" /><Setter Property="Cursor" Value="Hand" /></Style>
+  <Style Selector="Border.vcard.on"><Setter Property="Background" Value="{DynamicResource Sel}" /><Setter Property="BorderBrush" Value="{DynamicResource Accent}" /></Style>
+  <Style Selector="Border.vcard:focus-visible"><Setter Property="BorderBrush" Value="{DynamicResource Accent}" /></Style>
+  <Style Selector="Border.fold"><Setter Property="Background" Value="Transparent" /></Style>
+  <Style Selector="Border.fold:pointerover"><Setter Property="Background" Value="{DynamicResource Hover}" /></Style>
+  <Style Selector="Border.fold:focus-visible"><Setter Property="Background" Value="{DynamicResource Sel}" /></Style>
 
   <!-- lists: the tree, the computer window's categories -->
   <Style Selector="ListBox.plain"><Setter Property="Background" Value="{DynamicResource Panel}" /><Setter Property="BorderBrush" Value="{DynamicResource Border}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="Padding" Value="0,2" /></Style>

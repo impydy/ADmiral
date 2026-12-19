@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace ADmiral.Core;
 
 /// <summary>Server-side messages (activity log, errors) in Hungarian (default) and English.
-/// The UI has its own table in wwwroot/i18n.js. <see cref="SetLanguage"/> is called whenever settings load or change.</summary>
+/// The window has its own texts in src/ADmiral.Avalonia/Assets/texts.*.json. <see cref="SetLanguage"/> is called whenever settings load or change.</summary>
 public static partial class I18n
 {
     public static readonly IReadOnlyList<string> Languages = ["hu", "en"];
@@ -14,18 +14,6 @@ public static partial class I18n
     {
         ["log.ad_sync"] = ("{total} számítógép az AD-ben (+{added} új, -{removed} eltávolítva)", "{total} computers (+{added} new, -{removed} removed)"),
         ["log.ad_users"] = ("{total} felhasználó az AD-ből (+{added} új)", "{total} users from AD (+{added} new)"),
-        ["log.sync"] = ("Szinkronizálás: {peer} ({pulled} átvéve, {pushed} elküldve)", "Sync with {peer}: {pulled} received, {pushed} sent"),
-        ["sync.err_no_peer"] = ("Nincs megadva a másik ADmiral címe.", "The address of the other ADmiral is not set."),
-        ["sync.err_no_key"] = ("Nincs beállítva szinkronkulcs.", "No sync key is set."),
-        ["sync.err_resolve"] = ("A(z) {peer} cím nem oldható fel: {err}", "Cannot resolve {peer}: {err}"),
-        ["sync.err_network"] = ("A(z) {peer} nincs az engedélyezett hálózatban ({net}).", "{peer} is not inside the allowed network ({net})."),
-        ["sync.err_timeout"] = ("nem válaszolt (időtúllépés)", "no answer (timed out)"),
-        ["sync.err_connect"] = ("Nem érhető el a másik ADmiral ({peer}): {err}. Fut, be van kapcsolva a szinkron, és a tűzfal engedi a portot?", "Cannot reach the other ADmiral ({peer}): {err}. Is it running with sync enabled, and does the firewall allow the port?"),
-        ["sync.err_key"] = ("A másik oldal elutasította az üzenetet: a szinkronkulcs nem egyezik (vagy az órák eltérnek 5 percnél jobban).", "The other side rejected the message: the sync key differs (or the clocks differ by more than 5 minutes)."),
-        ["sync.err_forbidden"] = ("A másik oldal nem fogad kapcsolatot erről a címről (más hálózat).", "The other side does not accept connections from this address (different network)."),
-        ["sync.err_http"] = ("A másik oldal hibát jelzett ({code}).", "The other side reported an error ({code})."),
-        ["sync.err_busy"] = ("Már fut egy szinkronizálás.", "A synchronisation is already running."),
-        ["sync.err_no_common"] = ("Nincs közös szinkronizált adatkör a két oldalon.", "The two sides have no data category in common."),
         ["log.ad_scope"] = (" – innen: {ou}", " – from {ou}"),
         ["log.scan"] = ("{scanned} gép ellenőrizve ({scope}): {online} online, {offline} offline", "{scanned} scanned in {scope}: {online} online, {offline} offline"),
         ["log.collect"] = ("Leltár begyűjtve {ok} gépről, {failed} sikertelen, {skipped} kihagyva", "Inventory collected from {ok} machine(s), {failed} failed, {skipped} skipped"),
@@ -40,7 +28,6 @@ public static partial class I18n
                               "Login tracking: {n} computers still run the old script (they write .tmp files): {names}. The scheduled task is updated only when the computer restarts, if Group Policy already has the new ADmiral-Logins.ps1; it is updated at once if you run the script on the computer once as administrator."),
         ["log.logins"] = ("Bejelentkezések követése: {imported}/{found} fájl beolvasva, {unknown} ismeretlen gép, {failed} hibás", "Login tracking: {imported}/{found} files read, {unknown} unknown computers, {failed} invalid"),
         ["err.logins_no_path"] = ("Előbb add meg a bejelentkezések mappáját (közös mappa) a Beállításokban.", "Set the login-tracking folder (a shared folder) in the Settings first."),
-        ["err.sync_key_short"] = ("A szinkronkulcs legalább {n} karakter legyen (használd az „Erős kulcs generálása” gombot).", "The sync key must be at least {n} characters (use “Generate a strong key”)."),
         ["log.offline"] = ("Fájlos gyűjtés: {imported}/{found} fájl beolvasva, {unknown} ismeretlen gép, {failed} hibás", "File collection: imported {imported} of {found} file(s), {unknown} unknown computer(s), {failed} failed"),
         ["err.software_not_found"] = ("Nincs ilyen szoftver: {ref}", "No such software: {ref}"),
         ["err.cve_not_found"] = ("Nincs ilyen sebezhetőség a telepített szoftverek között: {ref}", "No such vulnerability among the installed software: {ref}"),
@@ -117,9 +104,6 @@ public static partial class I18n
         ["err.dep_owner_alive"] = ("Ez a telepítés megszakítottként lett lezárva, de az ADmiral példány, amely futtatta ({owner}), még életjelet ad: lehet, hogy a telepítés még fut. Várd meg, amíg befejezi (legalább 10 perc életjel nélkül), utána próbáld újra.", "This deployment was closed as interrupted, but the ADmiral instance that ran it ({owner}) still shows signs of life: the installation may still be running. Wait until it finishes (at least 10 minutes without a heartbeat), then repeat it."),
         ["err.power_self"] = ("Az ADmiralt futtató gép ({name}) innen nem indítható újra és nem állítható le", "The computer ADmiral runs on ({name}) cannot be restarted or shut down from here"),
         ["log.message"] = ("Üzenet {n} gépre: megjelent {ok}, nincs bejelentkezve {nobody}, hiba {bad}: „{text}”", "Message to {n} computer(s): shown {ok}, nobody logged on {nobody}, failed {bad}: “{text}”"),
-        ["err.firewall_readonly"] = ("Kiszolgáló módban a tűzfal nem módosítható innen: mentse el a szkriptet, és futtassa rendszergazdaként.", "In server mode the firewall cannot be changed from here: save the script and run it as administrator."),
-        ["log.firewall"] = ("Tűzfalszabály a szinkronizáláshoz: TCP {port}, innen: {net}", "Firewall rule for sync: TCP {port}, from {net}"),
-        ["err.firewall"] = ("A tűzfalszabály nem jött létre (rendszergazdaként fut a program?): {err}", "The firewall rule was not added (is the program running as administrator?): {err}"),
         ["log.wu_upload"] = ("Windows frissítés feltöltése: {kb} ({build}), {file}", "Windows update upload: {kb} ({build}), {file}"),
         ["err.dep_running"] = ("A telepítés még fut.", "The deployment is still running."),
         ["err.dep_no_failed"] = ("Nincs sikertelen vagy megszakított gép ebben a telepítésben.", "There is no failed or cancelled computer in this deployment."),

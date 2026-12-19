@@ -28,8 +28,6 @@ The UI speaks Hungarian and English.
 - **Users** - AD users and where they've logged on.
 - **Offline computers** - machines that can't be reached directly can drop their inventory into a shared folder
   with a small PowerShell script (more in [docs/setup.md](docs/setup.md)).
-- **Sync** - several ADmiral instances on the same network can share what they've found, encrypted with a shared
-  key.
 - **Exports** - any list to XLSX, and collections as TXT, CSV, JSON, an Ansible inventory or a PowerShell list.
 
 ADmiral never writes to Active Directory. It only reads.
@@ -37,8 +35,7 @@ ADmiral never writes to Active Directory. It only reads.
 ## Getting it
 
 Grab the installer (`ADmiral-Setup-<version>.exe`) from the [Releases](../../releases) page and run it. It's a
-self-contained build, so you don't need to install .NET. It does need the WebView2 runtime; the installer sets it up
-if it's missing (Windows 10/11 usually have it already).
+self-contained build, so there's nothing else to install first.
 
 After the first start, open **Settings** and fill in:
 
@@ -72,7 +69,6 @@ admiral test              # check the AD connection
 admiral refresh           # AD sync + scan + collect, good for a scheduled task
 admiral list --fleet "Sales laptops"
 admiral export "Sales laptops" --format csv
-admiral serve             # the web UI in your browser instead of the window
 admiral --help            # everything else
 ```
 
@@ -82,13 +78,13 @@ You need the [.NET 10 SDK](https://dot.net).
 
 ```
 dotnet build ADmiral.slnx
-dotnet test tests/ADmiral.Tests
-dotnet run --project src/ADmiral.Cli -- serve
+dotnet test
+dotnet run --project src/ADmiral.Avalonia -- --demo --home ../admiral-demo
 ```
 
-The tests run on Linux too. A few extras are optional: the PowerShell tests need `pwsh`, and the browser UI test
-needs Node + Playwright (`npm i -g playwright && playwright install chromium`). Tests that need real Windows bits are
-skipped elsewhere.
+The last line opens the window with the demo domain (debug builds only); it works on Linux too. So do the tests: the
+window is tested without a display, the PowerShell tests need `pwsh`, and tests that need real Windows bits are skipped
+elsewhere.
 
 The Windows installer is built on Windows with `packaging\build.ps1` (needs Inno Setup 6). The GitHub workflow in
 `.github/workflows/build-exe.yml` does the same thing on every push, and publishes a release when you push a
@@ -98,11 +94,10 @@ The Windows installer is built on Windows with `packaging\build.ps1` (needs Inno
 
 | Folder | What's in it |
 |---|---|
-| `src/ADmiral.Core` | the engine: settings, SQLite store, AD reading, scan / collect / deploy, packages, sync, updates, vulnerabilities, printers, rules |
-| `src/ADmiral.Web` | the local web API + the HTML/JS UI (`wwwroot`), and the sync listener |
+| `src/ADmiral.Core` | the engine: settings, SQLite store, AD reading, scan / collect / deploy, packages, updates, vulnerabilities, printers, rules |
 | `src/ADmiral.Cli` | the `admiral` command line |
-| `src/ADmiral.Desktop` | `ADmiral.exe`: the window (WinForms + WebView2) and the background retry service |
-| `tests/ADmiral.Tests` | xUnit tests |
+| `src/ADmiral.Avalonia` | `ADmiral.exe`: the window ([Avalonia](https://avaloniaui.net)) and the background retry service |
+| `tests/` | xUnit tests of the engine and the command line, and of the window |
 | `packaging/` | build script, Inno Setup installer, license pages, release notes |
 | `scripts/` | the offline collector script and the release signing tool |
 
@@ -111,13 +106,10 @@ The Windows installer is built on Windows with `packaging\build.ps1` (needs Inno
 ADmiral handles admin credentials and runs things on your machines, so it tries hard not to be the weak spot:
 
 - AD access is read-only, always.
-- The UI talks to a local API on a random port with a fresh token every launch, so other users and web pages
-  can't poke at it.
+- The window is a native program: no embedded browser and no local web server that other users or web pages could reach.
 - Passwords are DPAPI-encrypted, never in the config file, never in logs.
 - Installers are hash-checked right before they're sent, and remote runs use a private, admin-only folder.
 - App updates are signed (Ed25519) and checked before anything runs.
-- Sync traffic is encrypted and authenticated, and a peer can never decide where ADmiral sends your admin
-  credentials.
 
 More details, and how to report a problem, are in [SECURITY.md](SECURITY.md).
 

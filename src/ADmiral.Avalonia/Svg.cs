@@ -14,7 +14,7 @@ internal sealed record SvgShape(Geometry? Geometry, IBrush? Fill, bool FillCurre
                                 PenLineCap Cap, PenLineJoin Join, double Opacity, Matrix Transform, string? Text, double X, double Y, double FontSize);
 
 /// <summary>The small SVG subset ADmiral's own icons use (path, rect, circle, ellipse, text, g, linearGradient), so the
-/// web UI's icons.js and *.svg files are drawn unchanged without an SVG library. Only embedded files are read.</summary>
+/// files in Assets are drawn without an SVG library. Only embedded files are read.</summary>
 internal sealed partial class Svg
 {
     private static readonly Dictionary<string, Svg> Files = [];
@@ -22,9 +22,6 @@ internal sealed partial class Svg
 
     public List<SvgShape> Shapes { get; } = [];
     public Size Size { get; private set; } = new(24, 24);
-
-    [GeneratedRegex(@"^  (\w+): `(.*?)`,?$", RegexOptions.Multiline)]
-    private static partial Regex IconRe();
 
     [GeneratedRegex(@"translate\(\s*(-?[\d.]+)[\s,]+(-?[\d.]+)\s*\)")]
     private static partial Regex TranslateRe();
@@ -42,7 +39,7 @@ internal sealed partial class Svg
     }
 
     private static Dictionary<string, Svg> LoadIcons() =>
-        IconRe().Matches(Strings.Resource("icons.js")).ToDictionary(m => m.Groups[1].Value, m => Parse(XElement.Parse($"<svg>{m.Groups[2].Value}</svg>")));
+        XElement.Parse(Strings.Resource("icons.svg")).Elements().ToDictionary(e => e.Attribute("id")!.Value, Parse);
 
     private static double D(XElement e, string name, double fallback = 0) =>
         e.Attribute(name) is { } a ? double.Parse(a.Value, CultureInfo.InvariantCulture) : fallback;

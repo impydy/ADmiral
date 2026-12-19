@@ -343,7 +343,8 @@ public sealed class ServiceFeatureTests : IDisposable
         var r = App.ImportLogins();
         Assert.Equal(0, r.Imported);
         Assert.Equal(1, r.Failed);
-        Assert.True(File.Exists(Path.Combine(folder, "x.bad")));
+        Assert.True(File.Exists(Path.Combine(folder, "x.log")));          // left as it is, reported once
+        Assert.Equal(0, App.ImportLogins().Failed);
     }
 
     [Fact]
@@ -423,15 +424,6 @@ public sealed class ServiceFeatureTests : IDisposable
         Assert.Equal("", app.Settings.Ldap.Password);
         Assert.Equal("", app.Secrets.Get("ldap_password"));
         Assert.IsType<AdDirectory>(app.Directory);
-    }
-
-    [Fact]
-    public void ShortSyncKeyIsRefused()
-    {
-        using var tmp = new CoreTemp();
-        using var app = PasswordApp(tmp);
-        Assert.ThrowsAny<ArgumentException>(() => app.Merge(new JsonObject { ["sync"] = new JsonObject { ["key"] = "short" } }));
-        Assert.Equal(new string('x', 43), app.Merge(new JsonObject { ["sync"] = new JsonObject { ["key"] = new string('x', 43) } }).Sync.Key);
     }
 
     [Fact]

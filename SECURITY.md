@@ -19,9 +19,9 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
   can't force a downgrade by blocking the KDC.
 
 **The app itself**
-- The UI talks to a local API on `127.0.0.1` with a random port and a new token each launch, plus Host / Origin /
-  CSRF checks, so other users and web pages can't use it.
-- Strict Content-Security-Policy and Trusted Types in the UI, and the window only navigates to its own pages.
+- The window is native and calls the engine directly: there is no local web server or API port, so other users and web
+  pages have nothing to connect to, and no embedded browser that could run injected script.
+- Only links on a short built-in list are ever opened in your browser.
 - Passwords live in `secrets.json`, encrypted with DPAPI. They're never in `admiral.toml` and they're scrubbed from
   logs and diagnostic reports.
 - The data folder gets a locked-down ACL, and ADmiral refuses a data or program folder that ordinary users could
@@ -43,14 +43,8 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
 - A file only counts for the computer account that wrote it (checked by SID), so machines can't report for each
   other.
 - ADmiral won't import from a folder whose permissions let computers change or delete each other's files.
-- Planted, broken or stale files are removed, so nobody can block another computer's delivery.
-
-**Sync**
-- AES-256-GCM with keys derived from your shared key (PBKDF2, 600k rounds + HKDF), replay protection, size and rate
-  limits.
-- Only peers inside the allowed network can even open a connection, and one address can't hog all the slots.
-- Peers never get your settings or passwords, can't decide where your admin credentials are sent, and can't
-  change what your AD says about a computer. Collection and tag changes from peers are flagged before a deployment.
+- Inventory files planted under another computer's name are removed at once, so nobody can block its delivery. All other
+  files (login tracking too) stay in the folder for 15 days, then they're deleted.
 
 **Updates**
 - Update manifests are signed with Ed25519 and expire; installers must match the signed SHA-256 and are re-checked
@@ -59,7 +53,6 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
 
 ## Things to keep in mind
 
-- Whoever holds the sync key is treated as a fellow admin. Pick a long key and don't share it around.
 - Turning on *Accept files written by user accounts* lets any domain user send in a file for any computer.
 - Some parts (the native Windows SMB/service code, real Kerberos/LDAPS) can only really be tested on Windows in a
   domain. If you see something odd there, please tell us.

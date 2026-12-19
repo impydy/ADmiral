@@ -82,8 +82,6 @@ public class ConfigTests
     [InlineData("ADMIRAL_SCAN_PORTS", "0")]
     [InlineData("ADMIRAL_SCAN_PORTS", "x")]
     [InlineData("ADMIRAL_LANGUAGE", "de")]
-    [InlineData("ADMIRAL_SYNC_NETWORK", "10.0.0.0/99")]
-    [InlineData("ADMIRAL_SYNC_CATEGORIES", "computers,secrets")]
     [InlineData("ADMIRAL_STALE_DAYS", "0")]
     [InlineData("ADMIRAL_COLLECT_RESPONSE_TIMEOUT", "4")]
     [InlineData("ADMIRAL_LDAP_UNKNOWN", "1")]
@@ -100,10 +98,10 @@ public class ConfigTests
     {
         var s = Config.LoadSettings(null, new Dictionary<string, string>
         {
-            ["ADMIRAL_MODE"] = "demo", ["ADMIRAL_SYNC_CATEGORIES"] = "computers, users", ["ADMIRAL_SOMETHING_ELSE"] = "ignored",
+            ["ADMIRAL_MODE"] = "demo", ["ADMIRAL_SCAN_PORTS"] = "445, 135", ["ADMIRAL_SYNC_KEY"] = "of an older version", ["ADMIRAL_SOMETHING_ELSE"] = "ignored",
             ["ADMIRAL_DB_PATH"] = "x.db",
         }, requireLdap: false);
-        Assert.Equal(["computers", "users"], s.Sync.Categories);
+        Assert.Equal([445, 135], s.Scan.Ports);
         Assert.Equal("x.db", s.DbPath);
     }
 
@@ -119,13 +117,13 @@ public class ConfigTests
     }
 
     [Fact]
-    public void SyncNetworkAcceptsHostBits()
+    public void TheSyncSettingsOfAnOlderVersionAreIgnored()
     {
-        var s = new Settings { Mode = "demo" };
-        s.Sync.Network = "192.168.1.77/24";
-        Config.ValidateSettings(s);
-        Assert.Equal("192.168.1.0/24", Config.NormalizeCidr("192.168.1.77/24"));
-        Assert.Equal("10.1.2.3/32", Config.NormalizeCidr("10.1.2.3"));
+        using var tmp = new CoreTemp();
+        File.WriteAllText(tmp.File("admiral.toml"), "mode = \"demo\"\n[sync]\nenabled = true\nport = 8766\npeer = \"pc02\"\ncategories = [\"users\"]\n");
+        var s = Config.LoadSettings(tmp.File("admiral.toml"), new Dictionary<string, string>());
+        Assert.Equal("demo", s.Mode);
+        Assert.DoesNotContain("[sync]", Persist.SettingsToToml(s));              // gone at the next save
     }
 
     [Fact]

@@ -68,26 +68,16 @@ public sealed class PackagingTests : IDisposable
     }
 
     [Fact]
-    public void BuildVerifiesTheWebView2Signature()
-    {
-        var ps = File.ReadAllText(Path.Combine(RepoRoot.Path, "packaging", "build.ps1"));
-        var check = At(ps, "Get-AuthenticodeSignature -FilePath $wv2");
-        Assert.True(check < At(ps, "& $iscc"));
-        Assert.Contains("$sig.Status -ne 'Valid'", ps);
-        Assert.Contains("O=Microsoft Corporation", ps);
-    }
-
-    [Fact]
     public void DesktopHostsCheckFoldersBeforeUsingThem()
     {
-        // ADmiral.Desktop targets net10.0-windows and is not loaded here: check the order in its source
-        var svc = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Desktop", "RetryServiceHost.cs"));
+        // the window project is not loaded here: check the order in its source
+        var svc = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Avalonia", "Windows", "RetryServiceHost.cs"));
         Assert.True(At(svc, "DesktopLogic.ProgramDirProblem(env.ExeDir)") < At(svc, "Shell.SetupLogging("));
         Assert.True(At(svc, "DesktopLogic.SecureDataDir(home, dataUsers:") < At(svc, "Shell.SetupLogging("));
-        var app = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Desktop", "DesktopApp.cs"));
+        var app = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Avalonia", "DesktopApp.cs"));
         Assert.True(At(app, "DesktopLogic.ProgramDirProblem(env.ExeDir)") < At(app, "DesktopLogic.DataDir(env)"));
         Assert.Contains("DesktopLogic.SecureDataDir(home, dataUsers: DataFolderUsers(env.ExeDir))", app);
-        var install = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Desktop", "WindowsRetryService.cs"));
+        var install = File.ReadAllText(Path.Combine(RepoRoot.Path, "src", "ADmiral.Avalonia", "Windows", "WindowsRetryService.cs"));
         Assert.Contains("DesktopLogic.AddDataUser(exeDir, \"*\" + sid.Value)", install);
     }
 
@@ -106,6 +96,16 @@ public sealed class PackagingTests : IDisposable
             Assert.Contains("https://github.com/impydy/ADmiral", text);
         }
         Assert.Contains("GNU GENERAL PUBLIC LICENSE", File.ReadAllText(Path.Combine(RepoRoot.Path, "LICENSE")));
+    }
+
+    [Fact]
+    public void AnUpgradeRemovesTheFilesOfTheOldWindow()
+    {
+        // {app} of 0.7.x: its UI folder and libraries must not stay behind in Program Files
+        var part = Regex.Match(Iss, @"\[InstallDelete\].*?\n\[Dirs\]", RegexOptions.Singleline).Value;
+        foreach (var name in new[] { @"{app}\wwwroot", @"{app}\ADmiral.Web.dll", @"{app}\Microsoft.AspNetCore*.dll", @"{app}\System.Windows.Forms*.dll", @"{app}\runtimes\win-x64\native\WebView2Loader.dll" })
+            Assert.Contains($"\"{name}\"", part);
+        Assert.DoesNotContain("\"{app}\\*\"", part);                    // never everything: a custom folder may hold other files
     }
 
     [PwshFact]

@@ -2,14 +2,13 @@
 using System.Security.Cryptography;
 using ADmiral.Core;
 using ADmiral.Ui;
-using ADmiral.Web;
 using Avalonia;
 using Avalonia.Controls;
 using Microsoft.Extensions.Logging;
 
 namespace ADmiral.Desktop;
 
-/// <summary>Start-up and shutdown of the Avalonia window. The order of the checks is the one of ADmiral.Desktop: program
+/// <summary>Start-up and shutdown of the window. The order of the checks matters: program
 /// folder, data folder, and only then the settings and the database.</summary>
 internal static class DesktopApp
 {
@@ -38,7 +37,7 @@ internal static class DesktopApp
             Fail($"ADmiral could not use its data folder {home}:\n\n{exc.Message}");
             return 1;
         }
-        Log.Logger.LogInformation("ADmiral {Version} (Avalonia) starting, data dir {Home}", Diag.Version, home);
+        Log.Logger.LogInformation("ADmiral {Version} starting, data dir {Home}", Diag.Version, home);
         if (DesktopLogic.SecureDataDir(home, dataUsers: DataFolderUsers(env.ExeDir)) is { } problem)
         {
             Log.Logger.LogError("Not starting: {Problem}", problem);
@@ -54,7 +53,6 @@ internal static class DesktopApp
         };
 
         AdmiralService? service = null;
-        SyncListenerHost? sync = null;
         try
         {
             service = DesktopLogic.BuildService(home, demo);
@@ -66,9 +64,6 @@ internal static class DesktopApp
                 catch (Exception exc) when (exc is not OutOfMemoryException) { Log.Logger.LogError(exc, "Offline folder import failed"); }
             }) { IsBackground = true, Name = "admiral-offline" }.Start();
             service.StartBackground();
-            // the web host did this for the WebView2 window; here there is no web host, only the peers' sync listener
-            sync = new SyncListenerHost(service, logger: Diag.Provider);
-            sync.Attach();
 
             App.Start = new AppStart(service, new UiStore(UiStore.PathFor(home, env)), args.UiTest);
             var code = Program.BuildAvaloniaApp().StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
@@ -82,7 +77,6 @@ internal static class DesktopApp
         }
         finally
         {
-            sync?.Dispose();
             service?.Dispose();
             Log.Logger.LogInformation("ADmiral closed");
             Diag.Uninstall();

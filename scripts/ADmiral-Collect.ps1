@@ -9,7 +9,8 @@
   script writes user-owned files, which ADmiral refuses unless offline_allow_users is on (any user
   could then report for any computer).
   It runs the same read-only queries as ADmiral itself, writes <COMPUTERNAME>.admiral.json into
-  -OutputPath and does nothing else. ADmiral imports the file from that folder and deletes it.
+  -OutputPath and does nothing else. Every ADmiral that uses the folder imports the file once; a file
+  older than 15 days is deleted.
 
   Security:
   - Keep THIS SCRIPT where only administrators can change it (the GPO folder in SYSVOL), never in

@@ -3,6 +3,6 @@
   <Application.Styles>
     <FluentTheme DensityStyle="Compact" />
     <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
-    <StyleInclude Source="avares://ADmiral.Avalonia/Theme.axaml" />
+    <StyleInclude Source="avares://ADmiral/Theme.axaml" />
   </Application.Styles>
 </Application>

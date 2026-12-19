@@ -2,17 +2,27 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using ADmiral.Web;
 using static ADmiral.Ui.Strings;
 
 namespace ADmiral.Ui;
 
-/// <summary>Reading the service's rows: serialized once with the web API's options, so every field has exactly the name and
-/// shape the web UI's code sees.</summary>
+/// <summary>Reading the service's rows: serialized once, so every field is read by the (snake_case) name the service
+/// gives it.</summary>
 internal static class J
 {
-    public static JsonNode? Of(object? value) => JsonSerializer.SerializeToNode(value, value?.GetType() ?? typeof(object), WebApp.Json);
+    // the keys exactly as the service returns them
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = null, DictionaryKeyPolicy = null, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping, MaxDepth = 128,
+    };
+
+    public static JsonNode? Of(object? value) => JsonSerializer.SerializeToNode(value, value?.GetType() ?? typeof(object), Options);
     public static JsonObject Obj(object? value) => Of(value) as JsonObject ?? [];
+    public static List<JsonObject> List(object? value) => [.. Rows(Of(value))];
+    public static List<JsonObject> Kids(this JsonNode? o, string key) => [.. Rows((o as JsonObject)?[key])];
+    public static List<string> Texts(this JsonNode? o, string key) => [.. ((o as JsonObject)?[key] as JsonArray ?? []).Select(Text)];
+    public static int Int(this JsonNode? o, string key) => (int)(o.Num(key) ?? 0);
     public static IEnumerable<JsonObject> Rows(JsonNode? n) => (n as JsonArray)?.OfType<JsonObject>() ?? [];
 
     public static string S(this JsonNode? o, string key) => Text((o as JsonObject)?[key]);
@@ -106,6 +116,13 @@ internal static class Fmt
 
     public static string Date(string iso) => iso.Length == 0 ? "" : Parse(iso) is not { } d ? iso
         : d.LocalDateTime.ToString(Lang == "hu" ? "yyyy. MM. dd. HH:mm" : "MM/dd/yyyy, hh:mm tt", Culture);
+
+    public static string Day(string iso) => iso.Length == 0 ? "" : Parse(iso) is { } d ? Day(d.LocalDateTime) : iso;
+    public static string Day(DateTime d) => d.ToString(Lang == "hu" ? "yyyy. MM. dd." : "MM/dd/yyyy", Culture);
+    public static string Number(double v) => v.ToString("#,##0.##", Culture);
+
+    public static string Size(double n) => n >= 1073741824 ? Dec(n / 1073741824, 1) + " GB" : n >= 1048576 ? Dec(n / 1048576, 1) + " MB" : n >= 1024 ? Dec(n / 1024, 0) + " KB" : n + " B";
+    public static string Dec(double v, int digits) => v.ToString("F" + digits, CultureInfo.InvariantCulture);
 
     public static string Uptime(double? sec)
     {

@@ -4,7 +4,7 @@ using Row = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace ADmiral.Tests;
 
-/// <summary>The history of the Send message page: the store, the retention setting, the service and the API.</summary>
+/// <summary>The history of the Send message page: the store, the retention setting and the service.</summary>
 public sealed class MessageHistoryTests : IDisposable
 {
     private readonly ServiceFixture _f = new();
@@ -142,15 +142,6 @@ public sealed class MessageHistoryTests : IDisposable
     }
 
     [Fact]
-    public void AnEmptiedSettingDoesNotDeleteTheHistory()
-    {
-        // Number("") is 0 in the browser, and 0 means "no history": the form keeps the number instead
-        var app = File.ReadAllText(Path.Combine(WebXssTests.WwwRoot()!, "app.js"));
-        Assert.DoesNotContain("history_keep: Number(v(\"msg-keep\"))", app);
-        Assert.Contains("v(\"msg-keep\").trim() === \"\" ? (cfg.messages?.history_keep ?? 50)", app);
-    }
-
-    [Fact]
     public void LoweringTheSettingPrunesTheHistory()
     {
         using var f = new ServiceFixture(editable: true);
@@ -182,25 +173,5 @@ public sealed class MessageHistoryTests : IDisposable
             Assert.Throws<ConfigError>(() => Config.LoadSettings(cfg, new Dictionary<string, string>()));
         }
         Assert.Contains("history_keep", Config.Editable["messages"]);
-    }
-
-    [Fact]
-    public void TheApiListsAndOpensTheHistory()
-    {
-        using var w = new WebFixture();
-        w.App.FullScan();
-        var names = w.App.Computers().Where(c => c["online"] is true).Take(2).Select(c => (string)c["name"]!).ToArray();
-        using var started = w.Post("/api/messages", new { ids = names, text = "<img src=x onerror=alert(1)>", seconds = 60 });
-        Assert.Equal(202, started.Code());
-        Assert.Equal("done", (string?)w.WaitJob(WebFixture.Json(started))["status"]);
-        var list = w.GetJson("/api/messages/history").AsArray();
-        var row = Assert.Single(list)!;
-        Assert.Equal("<img src=x onerror=alert(1)>", (string?)row["text"]);
-        var m = w.GetJson($"/api/messages/history/{(long)row["id"]!}");
-        Assert.Equal(2, m["targets"]!.AsArray().Count);
-        Assert.Equal(2, m["results"]!.AsArray().Count);
-        Assert.Equal(404, w.Get("/api/messages/history/999").Code());
-        Assert.Equal(404, w.Get("/api/messages/history/abc").Code());
-        Assert.Contains(w.Raw.GetAsync("/api/messages/history").GetAwaiter().GetResult().Code(), new[] { 401, 403 });   // no token
     }
 }

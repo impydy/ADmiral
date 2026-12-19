@@ -47,7 +47,7 @@ public sealed partial class Anonymizer
     private static readonly HashSet<string> CodePackages =
     [
         "admiral", "uvicorn", "ldap3", "impacket", "spnego", "winrm", "urllib3", "requests", "asyncio", "fastapi",
-        "starlette", "webview", "sqlite3", "concurrent", "logging", "json", "http", "socket", "ssl", "threading",
+        "starlette", "sqlite3", "concurrent", "logging", "json", "http", "socket", "ssl", "threading",
         "cryptography", "pydantic", "anyio", "h11", "sspilib", "clr", "system",
         // .NET namespaces that show up in stack traces and logger names
         "microsoft", "windows", "kestrel", "xunit", "tomlyn", "sqlitepclraw",
@@ -333,9 +333,6 @@ public static partial class LogReport
         }
     }
 
-    [GeneratedRegex(@"[\s,;]+")]
-    private static partial Regex PeerSep();
-
     private static void SettingsNames(Settings? s, Anonymizer anon)
     {
         if (s is null) return;
@@ -345,8 +342,6 @@ public static partial class LogReport
             if (!string.IsNullOrEmpty(user)) anon.AddUser(user);
         foreach (var unc in new[] { s.Logins.Path, s.FileCollect.Inbox, s.Packages.Folder })
             anon.Discover(unc ?? "");
-        foreach (var p in PeerSep().Split(s.Sync.Peer ?? ""))
-            if (p.Length > 0) anon.AddHost(p);
         if (!string.IsNullOrEmpty(s.Proxy.Url)) anon.AddHost(s.Proxy.Url);
     }
 

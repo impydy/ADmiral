@@ -7,16 +7,13 @@ using Avalonia.Media;
 
 namespace ADmiral.Ui;
 
-/// <summary>The UI texts, read from the web UI's i18n.js (embedded), so both windows always say the same.</summary>
+/// <summary>The UI texts: Assets/texts.hu.json and texts.en.json (embedded; the same keys in both).</summary>
 internal static partial class Strings
 {
     private static readonly Dictionary<string, Dictionary<string, string>> Tables = Load();
 
     public static string Lang { get; set; } = "hu";
     public static CultureInfo Culture => CultureInfo.GetCultureInfo(Lang == "hu" ? "hu-HU" : "en-US");
-
-    [GeneratedRegex("""("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")""")]
-    private static partial Regex PairRe();
 
     [GeneratedRegex(@"\{(\w+)\}")]
     private static partial Regex VarRe();
@@ -31,29 +28,12 @@ internal static partial class Strings
         return r.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
-    private static Dictionary<string, Dictionary<string, string>> Load()
-    {
-        var js = Resource("i18n.js");
-        int hu = js.IndexOf("\n  hu: {", StringComparison.Ordinal), en = js.IndexOf("\n  en: {", StringComparison.Ordinal),
-            end = js.IndexOf("\n};", en, StringComparison.Ordinal);
-        var outp = new Dictionary<string, Dictionary<string, string>> { ["hu"] = Parse(js[hu..en]), ["en"] = Parse(js[en..end]) };
-        // texts only this window needs
-        outp["hu"]["av.todo"] = "Ez az oldal még nem készült el az új (Avalonia) felületen.";
-        outp["en"]["av.todo"] = "This page is not available in the new (Avalonia) window yet.";
-        outp["hu"]["av.todo_fn"] = "Ez a funkció még nem készült el az új (Avalonia) felületen.";
-        outp["en"]["av.todo_fn"] = "This function is not available in the new (Avalonia) window yet.";
-        outp["hu"]["av.bad_number"] = "{label}: a(z) „{value}” nem szám.";
-        outp["en"]["av.bad_number"] = "{label}: \"{value}\" is not a number.";
-        return outp;
-    }
+    private static Dictionary<string, Dictionary<string, string>> Load() => new() { ["hu"] = Parse("texts.hu.json"), ["en"] = Parse("texts.en.json") };
 
-    // a JS string literal of i18n.js uses only escapes JSON knows too
-    private static Dictionary<string, string> Parse(string body)
+    private static Dictionary<string, string> Parse(string file)
     {
-        var d = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (Match m in PairRe().Matches(body))
-            d[JsonSerializer.Deserialize<string>(m.Groups[1].Value)!] = JsonSerializer.Deserialize<string>(m.Groups[2].Value)!;
-        return d;
+        using var doc = JsonDocument.Parse(Resource(file));
+        return doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
     }
 
     public static int Count(string lang) => Tables[lang].Count;

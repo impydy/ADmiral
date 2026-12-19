@@ -12,7 +12,7 @@ using Avalonia.VisualTree;
 namespace ADmiral.Avalonia.Tests;
 
 /// <summary>The real window with the demo domain, without a display.</summary>
-public sealed class WindowTests : IDisposable
+public sealed partial class WindowTests : IDisposable
 {
     private static readonly HeadlessUnitTestSession Session = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
     private readonly string _home = Directory.CreateTempSubdirectory("admiral-window-").FullName;
@@ -102,9 +102,6 @@ public sealed class WindowTests : IDisposable
         Assert.NotEmpty(Grid(w).ItemsSource.Cast<object>());
         Shot(w, "log");
 
-        w.SetSection("printers");
-        await Settle();
-        Assert.True(Shows(w, Strings.T("av.todo")));
     });
 
     [Fact]

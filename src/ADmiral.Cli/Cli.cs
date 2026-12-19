@@ -1,12 +1,10 @@
 using System.Collections;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ADmiral.Core;
-using ADmiral.Web;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.Hosting;
 using Row = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace ADmiral.Cli;
@@ -17,17 +15,11 @@ public sealed class CliHost
     public TextWriter Out { get; init; } = Console.Out;
     public TextWriter Err { get; init; } = Console.Error;
 
-    /// <summary>The environment (ADMIRAL_* settings, ADMIRAL_API_TOKEN); null = the process environment.</summary>
+    /// <summary>The environment (ADMIRAL_* settings); null = the process environment.</summary>
     public IReadOnlyDictionary<string, string>? Env { get; init; }
-
-    /// <summary>Runs the started web app of <c>serve</c> (default: until Ctrl+C / SIGTERM).</summary>
-    public Func<WebApplication, Uri, string, Task>? Serve { get; init; }
 
     /// <summary>Install the diagnostics logging (log files next to the database) - process-wide.</summary>
     public bool InstallDiagnostics { get; init; } = true;
-
-    /// <summary>Start the service's background loops in <c>serve</c>.</summary>
-    public bool BackgroundLoops { get; init; } = true;
 
     internal IReadOnlyDictionary<string, string> Environment => Env ?? System.Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
         .ToDictionary(e => (string)e.Key, e => e.Value as string ?? "");
@@ -37,9 +29,12 @@ public sealed class CliHost
 /// exists), 2 usage or configuration error.</summary>
 public static class Cli
 {
-    public static readonly IReadOnlySet<string> Loopback = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "127.0.0.1", "localhost", "::1" };
-
-    private static readonly JsonSerializerOptions Indented = new(WebApp.Json) { WriteIndented = true };
+    /// <summary>JSON output: the keys exactly as the service returns them (snake_case).</summary>
+    private static readonly JsonSerializerOptions Indented = new()
+    {
+        PropertyNamingPolicy = null, DictionaryKeyPolicy = null, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, MaxDepth = 128, WriteIndented = true,
+    };
 
     public static int RunProcess(string[] args) => Run(args, new CliHost());
 
@@ -122,12 +117,11 @@ public static class Cli
             if (args.Flag("clear")) Diag.Clear();
             return 0;
         }
-        if (args.Command == "serve") return Serve(args, settings, host).GetAwaiter().GetResult();
 
         AdmiralService app;
         try
         {
-            app = new AdmiralService(settings, syncAutostart: false, closeInterrupted: false);
+            app = new AdmiralService(settings, closeInterrupted: false);
         }
         catch (ArgumentException exc)
         {
@@ -285,62 +279,6 @@ public static class Cli
             }
             default:
                 throw new UsageException($"unknown command {cmd}");
-        }
-        return 0;
-    }
-
-    /// <summary>A URL-safe random token (secrets.token_urlsafe(32)).</summary>
-    public static string NewToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
-    private static async Task<int> Serve(CliArgs args, Settings settings, CliHost host)
-    {
-        var bindHost = args.Opt("host") ?? settings.Host;
-        var port = args.Opt("port") is { } p ? int.Parse(p, CultureInfo.InvariantCulture) : settings.Port;
-        var loopback = Loopback.Contains(bindHost);
-        if (!loopback && !args.Flag("allow-remote"))
-        {
-            host.Err.WriteLine($"Refusing to listen on {bindHost}: the API can deploy software to every computer. Use a "
-                               + "loopback address, or --allow-remote behind an authenticating reverse proxy with TLS.");
-            return 2;
-        }
-        // every API call needs this token (other local users / processes must not use the port)
-        var token = host.Environment.TryGetValue("ADMIRAL_API_TOKEN", out var t) && !string.IsNullOrEmpty(t) ? t : NewToken();
-        if (!loopback)
-            host.Err.WriteLine("WARNING: listening on a non-loopback address. Every API call needs the token, but the "
-                               + "traffic is plain HTTP: put ADmiral behind a TLS reverse proxy.");
-        using var service = new AdmiralService(settings);
-        if (host.BackgroundLoops)
-        {
-            service.StartBackground();
-            _ = Task.Run(() =>
-            {
-                try { service.ImportOffline(); }
-                catch (Exception exc) when (exc is IOException or UnauthorizedAccessException or ArgumentException) { }
-            });
-        }
-        var app = WebApp.Create(service, new WebAppOptions
-        {
-            Token = token, Host = bindHost, Port = port, AllowRemote = !loopback, Desktop = false, ExtraLogger = Diag.Provider,
-        });
-        await using (app.ConfigureAwait(false))
-        {
-            try
-            {
-                await app.StartAsync().ConfigureAwait(false);
-            }
-            catch (IOException exc)
-            {
-                host.Err.WriteLine($"Cannot listen on {bindHost}:{port}: {exc.Message}");
-                return 1;
-            }
-            var bound = WebApp.BoundAddress(app);
-            var shown = loopback ? "localhost" : bindHost;
-            host.Out.WriteLine($"ADmiral {Diag.Version} ({settings.Mode} mode) on http://{bindHost}:{bound.Port}");
-            host.Out.WriteLine($"Open: http://{shown}:{bound.Port}/?token={token}");
-            host.Out.Flush();
-            if (host.Serve is { } run) await run(app, bound, token).ConfigureAwait(false);
-            else await app.WaitForShutdownAsync().ConfigureAwait(false);
-            await app.StopAsync().ConfigureAwait(false);
         }
         return 0;
     }

@@ -14,15 +14,15 @@ using Row = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace ADmiral.Core;
 
-// Core operations shared by the desktop UI, the web UI, the CLI and the Windows service (port of admiral/service.py,
-// the Admiral class). Returned dictionaries use the snake_case keys the UI (wwwroot/*.js) reads.
+// Core operations shared by the window, the CLI and the Windows service (port of admiral/service.py,
+// the Admiral class). Returned dictionaries use the snake_case keys the window reads.
 //
-// Error contract (what the web layer maps to HTTP):
-//   ArgumentException (incl. ConfigError)   -> 400  bad input / not possible now (Python ValueError)
-//   NotFound                                 -> 404
-//   KeyNotFoundException                     -> 400  unknown computer names (Store.ResolveNames, Python KeyError)
-//   JobBusy                                  -> 409
-//   RetryServiceError                        -> 409
+// Error contract (the message is shown to the user):
+//   ArgumentException (incl. ConfigError)   bad input / not possible now (Python ValueError)
+//   NotFound                                 the object does not exist (any more)
+//   KeyNotFoundException                     unknown computer names (Store.ResolveNames, Python KeyError)
+//   JobBusy                                  such a job is already running
+//   RetryServiceError                        the Windows service cannot do it
 
 /// <summary>The requested object (computer, collection, user, CVE, deployment, printer ...) does not exist.</summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1710", Justification = "Mirrors the Python NotFound")]
@@ -56,13 +56,10 @@ public enum BackgroundLoops
     All = Ping | AppUpdate | Logins | Printers | Choco,
 }
 
-public sealed partial class AdmiralService : ISyncHost, IDisposable
+public sealed partial class AdmiralService : IDisposable
 {
     public static readonly IReadOnlyList<int> WinRMPorts = [5985, 5986];
     public static readonly IReadOnlyList<int> SmbPorts = [445];
-
-    /// <summary>Characters of a new shared sync key (the generated ones have 43).</summary>
-    public const int MinSyncKey = SyncManager.MinKeyLength;
 
     /// <summary>section -> the settings a saved password is tied to (see <see cref="Merge"/>).</summary>
     public static readonly IReadOnlyDictionary<string, string[]> PasswordBinding = new Dictionary<string, string[]>
@@ -86,7 +83,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     public Store Store { get; }
     public IDirectory Directory { get; private set; }
     public JobManager Jobs { get; } = new();
-    public SyncManager Sync { get; }
 
     /// <summary>admiral.toml; set = the settings screen may save changes.</summary>
     public string? ConfigPath { get; set; }
@@ -130,26 +126,16 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     /// <summary>How many computers a deployment works on at once (tests lower it to keep computers queued).</summary>
     internal int DeployParallelism { get; set; } = 8;
 
-    /// <summary>Raised after the sync settings were applied: true = the sync listener should run (the web host starts
-    /// or stops its listener accordingly).</summary>
-    public event Action<bool>? SyncReconfigured;
-
-    /// <summary>The result of the last sync reconfiguration (true = the listener should run).</summary>
-    public bool SyncListenerWanted { get; private set; }
-
     /// <param name="settings">the settings (secrets already applied)</param>
     /// <param name="store">the database (default: <see cref="Settings.DbPath"/>); closed by <see cref="Dispose"/></param>
     /// <param name="directory">the directory (default: from the settings)</param>
     /// <param name="configPath">admiral.toml; null = settings are read-only</param>
     /// <param name="secrets">the encrypted secret store (default: memory only)</param>
-    /// <param name="syncAutostart">apply the sync settings at once (the schedule; the listener is the web host's)</param>
-    /// <param name="syncHandler">HTTP handler of the sync client (tests)</param>
     /// <param name="applyProcessSettings">set the process-wide language and debug log from the settings (tests: false)</param>
     /// <param name="closeInterrupted">close the deployments whose process stopped during the run (the program and the web
     /// host; false for the short-lived instances of the retry service and the command line)</param>
     public AdmiralService(Settings settings, Store? store = null, IDirectory? directory = null, string? configPath = null,
-                          SecretStore? secrets = null, bool syncAutostart = true, HttpMessageHandler? syncHandler = null,
-                          bool applyProcessSettings = true, bool closeInterrupted = true)
+                          SecretStore? secrets = null, bool applyProcessSettings = true, bool closeInterrupted = true)
     {
         Settings = settings;
         _applyProcessSettings = applyProcessSettings;
@@ -160,11 +146,10 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         Directory = directory ?? MakeDirectory(settings);
         ConfigPath = configPath;
         Secrets = secrets ?? new SecretStore(null);
+        Secrets.RemoveObsolete();
         if (closeInterrupted) Store.FailInterruptedDeployments();
         ApplyProcessSettings(settings);
         RegisterSecrets(settings);
-        Sync = new SyncManager(this, syncHandler, transaction: body => Store.InTransaction(body));
-        if (syncAutostart) ReconfigureSync();
     }
 
     public bool IsDemo => Settings.Mode == "demo";
@@ -185,26 +170,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
 
     private static string T(string key, params (string Name, object? Value)[] args) => I18n.T(key, args);
 
-    // ------------------------------------------------------------------ ISyncHost
-    SyncSettings ISyncHost.Settings => Settings.Sync;
-
-    /// <summary>True while the background (Windows) service runs: it then owns the sync listener and schedule.</summary>
-    public bool ServiceOwnsSync
-    {
-        get
-        {
-            try
-            {
-                return RetryService.Status() is { Supported: true, Running: true };
-            }
-            catch (Exception exc) when (exc is not OutOfMemoryException)     // unknown -> behave as if there is no service
-            {
-                return false;
-            }
-        }
-    }
-
-    /// <summary>Records from a peer were merged (or the data changed otherwise): drop the derived caches.</summary>
+    /// <summary>The data changed: drop the derived caches.</summary>
     public void DataChanged()
     {
         lock (_cacheLock)
@@ -212,14 +178,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             _vulnCache = null;
             _userCache = null;
         }
-    }
-
-    /// <summary>Apply the [sync] settings (schedule); raises <see cref="SyncReconfigured"/>.</summary>
-    public bool ReconfigureSync(bool force = false)
-    {
-        SyncListenerWanted = Sync.Reconfigure(force);
-        SyncReconfigured?.Invoke(SyncListenerWanted);
-        return SyncListenerWanted;
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -244,7 +202,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         if (loops.HasFlag(BackgroundLoops.Choco)) Spawn("admiral-choco", ct => ChocoLoop(ct));
     }
 
-    /// <summary>Stop the background loops and the sync schedule and close the database.</summary>
+    /// <summary>Stop the background loops and close the database.</summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -253,7 +211,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         List<Thread> loops;
         lock (_loops) loops = [.. _loops];
         foreach (var t in loops) t.Join(TimeSpan.FromSeconds(5));
-        Sync.Dispose();
         Store.Close();
         _stop.Dispose();
     }
@@ -337,9 +294,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
                 && fields.Any(f => !Equals(Config.GetValue(old, f), Config.GetValue(cur, f))))
                 Config.Field(cur.GetType(), key)!.Property.SetValue(cur, "");
         }
-        var newKey = SecretFrom(ch, "sync", "key");
-        if (!string.IsNullOrEmpty(newKey) && newKey.Length < MinSyncKey)
-            throw new ConfigError(T("err.sync_key_short", ("n", MinSyncKey)));
         // an unconfigured AD (fresh install) must not block unrelated changes such as the theme
         Config.ValidateSettings(next, requireLdap: next.Mode != Settings.Mode || Fingerprint(next.Ldap) != Fingerprint(Settings.Ldap));
         RegisterSecrets(next);
@@ -370,7 +324,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         if (retentionChanged) Store.PruneLogons();
         ApplyProcessSettings(next);
         if (directoryChanged) Directory = MakeDirectory(next);
-        ReconfigureSync();
         DataChanged();
         Store.Log("settings", T("log.settings", ("mode", next.Mode)) + (modeChanged ? T("log.settings_mode") : ""));
         return SettingsView();
@@ -1101,7 +1054,7 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     public const int PreviewPeerTags = 50;
 
     /// <summary>What a deployment to <paramref name="names"/> (computers) plus the members of <paramref name="fleetIds"/>
-    /// would reach, read fresh from the database (not the page's cached lists): {ids, names, refused, peer_collections:
+    /// would reach, read fresh from the database (not the window's cached lists): {ids, names, refused, peer_collections:
     /// [{name, at}], peer_tags: [{computer, tag, at}], peer_tags_total}. The peer_* lists are what a sync peer created or
     /// changed and nobody here has edited since - they may have moved computers into the selection.</summary>
     public Row DeploymentPreview(IReadOnlyList<string> names, IReadOnlyList<long> fleetIds)
@@ -2218,44 +2171,6 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         };
     }
 
-    // ------------------------------------------------------------------ firewall rule for the sync listener
-    /// <summary>The rule script for this instance's sync settings: {filename, content, port, network}.</summary>
-    public Row FirewallScript()
-    {
-        var sy = Settings.Sync;
-        string net;
-        try { net = SyncNet.AllowedNetwork(sy.Network).ToString(); }
-        catch (SyncError exc) { throw new ArgumentException(exc.Message, exc); }
-        return new Row
-        {
-            ["filename"] = Firewall.ScriptName, ["content"] = Firewall.RuleScript(sy.Port, net, Firewall.ProgramPath()),
-            ["port"] = sy.Port, ["network"] = net,
-        };
-    }
-
-    /// <summary>Replaces running the firewall script (tests): script -> output.</summary>
-    internal Func<string, string>? FirewallRunner { get; set; }
-
-    /// <summary>Add the sync firewall rule on this computer (the desktop app runs elevated). {ok, message}.</summary>
-    public Row FirewallApply()
-    {
-        var s = FirewallScript();
-        var script = (string)s["content"]!;
-        string outp;
-        if (FirewallRunner is { } fake) outp = fake(script);
-        else if (IsDemo) outp = $"demo: firewall rule '{Firewall.RuleName}' would be added (TCP {s["port"]} from {s["network"]})";
-        else
-        {
-            try { outp = Firewall.Apply(script); }
-            catch (Exception exc) when (exc is InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
-            {
-                throw new ArgumentException(T("err.firewall", ("err", exc.Message)), exc);
-            }
-        }
-        Store.Log("sync", T("log.firewall", ("port", s["port"]), ("net", s["network"])));
-        return new Row { ["ok"] = true, ["message"] = outp };
-    }
-
     /// <summary>The full event log of a deployment as text.</summary>
     public string DeploymentLog(long depId)
     {
@@ -2883,10 +2798,10 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
     }
 
     // ------------------------------------------------------------------ offline (file) collection + login tracking
-    /// <summary>Import the inventory files that computers left in the shared folder (and delete them).</summary>
+    /// <summary>Import the inventory files in the shared folder that this instance has not read yet.</summary>
     public OfflineImportResult ImportOffline() => Offline.ImportInbox(Store, Settings, FileSecurity);
 
-    /// <summary>Read the logon files of the login-tracking folder into the history (and delete them).</summary>
+    /// <summary>Read the logon files of the login-tracking folder this instance has not read yet into the history.</summary>
     public LoginImportResult ImportLogins()
     {
         var outp = Logins.ImportFolder(Store, Settings, FileSecurity);
@@ -3295,8 +3210,9 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         return (ok, scope, comps.Count - ok.Count);
     }
 
-    /// <summary>GUIDs of computers that only a sync peer reported (see SyncData): never deployment targets, because their
-    /// host names are the peer's word, not this instance's AD.</summary>
+    /// <summary>GUIDs of computers that only another ADmiral reported, left in the database by the synchronisation of earlier
+    /// versions: never deployment targets, because their host names are not this instance's AD's word. A trigger of that version
+    /// (sync_confirmed_by_ad) clears the mark when the AD import reads the computer.</summary>
     private HashSet<string> SyncUnconfirmed()
     {
         if (Store.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sync_unconfirmed'") is long n && n > 0)
@@ -3316,10 +3232,13 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
         var targets = comps.Select(c => ((string)c["guid"]!, HostOf(c))).ToList();
         var s = Settings.Scan;
         Scanner.ProbeFn probe = ProbeOverride ?? (IsDemo ? new Scanner.ProbeFn(Demo.Probe) : (h, p, t) => Scanner.Probe(h, p, t));
+        if (IsDemo && !Store.HasActivity) Store.AddActivity(Demo.Activity(comps, DateTimeOffset.Now));
+        Store.PruneActivity();
+        var started = DateTimeOffset.UtcNow;
         var results = Scanner.ScanMany(targets, s.Ports, s.Timeout, s.Workers, probe,
             onResult: (guid, res) =>
             {
-                Store.RecordScan(guid, res.Ip, res.OpenPorts);
+                Store.RecordScan(guid, res.Ip, res.OpenPorts, started);
                 Jobs_Track(progress, guid, null);
             },
             progress: progress is null ? null : (Action<int, int, string>)progress.Report,
@@ -3331,6 +3250,10 @@ public sealed partial class AdmiralService : ISyncHost, IDisposable
             ["scanned"] = results.Count, ["online"] = online, ["offline"] = results.Count - online, ["skipped"] = skipped,
         };
     }
+
+    /// <summary>When the computers were on in the last <paramref name="days"/> days, from the reachability checks.</summary>
+    public ActivityData ActivityHours(int days = 30) =>
+        new(Store.Activity(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-Math.Clamp(days, 1, ActivityData.RetentionDays))));
 
     // ------------------------------------------------------------------ collect
     /// <summary>Inventory collection (PDQ-style over SMB, or WinRM). {attempted, collected, failed, skipped}.</summary>

@@ -14,7 +14,7 @@ internal sealed record TreeNode(string Id, string Label, string Icon, int? Count
 
 internal sealed record SortBy(string Key, int Dir);
 
-/// <summary>The window's data and its logic without any control (port of app.js: the tree, the built-in collections,
+/// <summary>The window's data and its logic without any control (the tree, the built-in collections,
 /// filtering, sorting). Everything is read on the UI thread; <see cref="LoadAsync"/> swaps the lists in one step.</summary>
 internal sealed class AppState
 {

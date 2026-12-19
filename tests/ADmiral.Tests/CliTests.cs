@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json.Nodes;
 using ADmiral.Cli;
 using ADmiral.Core;
@@ -34,14 +33,12 @@ public sealed class CliTests : IDisposable
         _tmp.Dispose();
     }
 
-    private (int Code, string Out, string Err) Run(params string[] args) => RunWith(null, args);
-
-    private (int Code, string Out, string Err) RunWith(Func<Microsoft.AspNetCore.Builder.WebApplication, Uri, string, Task>? serve, params string[] args)
+    private (int Code, string Out, string Err) Run(params string[] args)
     {
         var o = new StringWriter();
         var e = new StringWriter();
         var argv = args.Length > 0 && args[0] is "init" or "offline-script" or "--version" ? args : ["-c", _cfg, .. args];
-        var code = Cli.Cli.Run(argv, new CliHost { Out = o, Err = e, Env = new Dictionary<string, string>(), Serve = serve, BackgroundLoops = false });
+        var code = Cli.Cli.Run(argv, new CliHost { Out = o, Err = e, Env = new Dictionary<string, string>() });
         return (code, o.ToString(), e.ToString());
     }
 
@@ -85,7 +82,7 @@ public sealed class CliTests : IDisposable
     public void Collections_export_and_compare()
     {
         Run("sync");
-        using (var app = new AdmiralService(Config.LoadSettings(_cfg, new Dictionary<string, string>()), syncAutostart: false))
+        using (var app = new AdmiralService(Config.LoadSettings(_cfg, new Dictionary<string, string>())))
             app.CreateFleet("Pilot", "static", members: ["LT-001", "LT-005"], adGroupDn: "CN=Deploy-Office-Pilot,OU=Groups,DC=contoso,DC=local");
         var outp = Run("fleets").Out;
         Assert.Contains("Pilot", outp);
@@ -163,78 +160,18 @@ public sealed class CliTests : IDisposable
         Assert.True(Directory.Exists(_tmp.File("logs")));
     }
 
-    [Theory]
-    [InlineData("127.0.0.1", false)]
-    [InlineData("0.0.0.0", true)]
-    public void Serve(string host, bool remote)
-    {
-        var seen = new List<int>();
-        string? csp = null;
-        bool? desktop = null;
-        var args = new List<string> { "serve", "--host", host, "--port", "0" };
-        if (remote) args.Add("--allow-remote");
-        var (code, outp, err) = RunWith(async (app, bound, token) =>
-        {
-            using var c = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{bound.Port}") };
-            seen.Add((int)(await c.GetAsync("/api/status")).StatusCode);                 // no token: refused
-            var req = new HttpRequestMessage(HttpMethod.Get, "/api/status");
-            req.Headers.Add("X-ADmiral-Token", token);
-            using var r = await c.SendAsync(req);
-            seen.Add((int)r.StatusCode);
-            csp = r.Headers.GetValues("Content-Security-Policy").Single();
-            desktop = (bool)JsonNode.Parse(await r.Content.ReadAsStringAsync())!["desktop"]!;
-            var evil = new HttpRequestMessage(HttpMethod.Get, "/api/status");
-            evil.Headers.Add("X-ADmiral-Token", token);
-            evil.Headers.Host = "evil.example";
-            seen.Add((int)(await c.SendAsync(evil)).StatusCode);                          // Host check only on loopback
-        }, [.. args]);
-        Assert.Equal(0, code);
-        var token = outp.Split("?token=", 2)[1].Split((char[])['\r', '\n', ' '])[0];
-        Assert.True(token.Length >= 40);
-        Assert.Contains($"on http://{host}:", outp);
-        Assert.Equal(new[] { 401, 200, remote ? 200 : 400 }, seen);
-        Assert.Contains("script-src 'self'", csp);
-        Assert.False(desktop);
-        Assert.Equal(remote, err.Contains("WARNING", StringComparison.Ordinal));
-    }
-
     [Fact]
-    public void Serve_uses_the_token_from_the_environment()
+    public void There_is_no_web_server_any_more()
     {
-        var o = new StringWriter();
-        var code = Cli.Cli.Run(["-c", _cfg, "serve", "--port", "0"], new CliHost
-        {
-            Out = o, Err = new StringWriter(), BackgroundLoops = false,
-            Env = new Dictionary<string, string> { ["ADMIRAL_API_TOKEN"] = "fixed-token-for-the-test" },
-            Serve = (_, _, token) =>
-            {
-                Assert.Equal("fixed-token-for-the-test", token);
-                return Task.CompletedTask;
-            },
-        });
-        Assert.Equal(0, code);
-        Assert.Contains("?token=fixed-token-for-the-test", o.ToString());
-    }
-
-    [Fact]
-    public void Serve_refuses_a_remote_address_without_the_flag()
-    {
-        var (code, _, err) = RunWith((_, _, _) => throw new InvalidOperationException("must not start"), "serve", "--host", "0.0.0.0", "--port", "9999");
+        var (code, _, err) = Run("serve", "--port", "0");
         Assert.Equal(2, code);
-        Assert.Contains("Refusing", err);
+        Assert.Contains("serve", err);
+        Assert.DoesNotContain("serve", Run("--help").Out);
     }
 
     [Fact]
     public void Table_layout()
     {
         Assert.Equal("A    BB\n---  --\nxyz  1 ", Cli.Cli.Table([["xyz", "1"]], ["A", "BB"]));
-    }
-
-    [Fact]
-    public void Loopback_names()
-    {
-        Assert.Contains("::1", Cli.Cli.Loopback);
-        Assert.DoesNotContain("0.0.0.0", Cli.Cli.Loopback);
-        Assert.True(IPAddress.IsLoopback(ADmiral.Web.WebApp.BindAddress("localhost")));
     }
 }

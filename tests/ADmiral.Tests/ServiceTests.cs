@@ -405,14 +405,13 @@ public sealed class ServiceTests : IDisposable
         Assert.False(proxy.ContainsKey("password"));
         Assert.DoesNotContain("s3cret", JsonSerializer.Serialize(view));
         Assert.False(((Row)view["appupdate"]!).ContainsKey("url"));
-        // non-editable fields (bind address, database, update location) are ignored; unknown ones too
+        // non-editable fields (database, update location) are ignored; unknown ones too
         app.UpdateSettings(new JsonObject
         {
             ["host"] = "0.0.0.0", ["db_path"] = "/etc/x.db", ["theme"] = "dark", ["bogus"] = 1,
             ["appupdate"] = new JsonObject { ["url"] = "https://evil.example/" },
             ["ldap"] = new JsonObject { ["page_size"] = 1 },
         });
-        Assert.Equal("127.0.0.1", app.Settings.Host);
         Assert.Equal(":memory:", app.Settings.DbPath);
         Assert.Equal("dark", app.Settings.Theme);
         Assert.Equal(Config.AppUpdateUrl, app.Settings.AppUpdate.Url);
@@ -698,82 +697,25 @@ public sealed class ServiceTests : IDisposable
         Assert.ThrowsAny<ArgumentException>(() => f.App.RetryServiceAction("bogus"));
         Assert.Throws<RetryServiceError>(() => f.App.RetryServiceAction("delete"));
         Assert.ThrowsAny<ArgumentException>(() => f.App.RetryServiceAction("install", "u:someone", "pw"));
-        Assert.False(f.App.ServiceOwnsSync);
         var s = new Settings { Mode = "demo" };
         s.Retry.IntervalMinutes = 0;
         Assert.ThrowsAny<ArgumentException>(() => Config.ValidateSettings(s));
     }
 
-    // ------------------------------------------------------------------ sync between service instances
-    [Fact]
-    public void SyncTwoServiceInstances()
-    {
-        var net = new ServiceSyncNet();
-        Settings Cfg(int port, int peer)
-        {
-            var st = new Settings { Mode = "demo", DbPath = ":memory:" };
-            st.Sync.Enabled = true;
-            st.Sync.Port = port;
-            st.Sync.Key = "correct horse battery staple";
-            st.Sync.Peer = $"127.0.0.1:{peer}";
-            st.Sync.Network = "127.0.0.0/8";
-            return st;
-        }
-        using var a = new ServiceFixture(settings: Cfg(18001, 18002), syncHandler: net);
-        using var bStore = new Store(":memory:");
-        using var b = new AdmiralService(Cfg(18002, 18001), bStore, new DemoDirectory(), syncHandler: net, applyProcessSettings: false);
-        net.Peers[18001] = a.App.Sync;
-        net.Peers[18002] = b.Sync;
-        Assert.True(a.App.SyncListenerWanted);
-        var guid = (string)a.App.Computers()[0]["guid"]!;
-        a.App.Tag([guid], ["gyors"], []);
-        a.App.CreateFleet("Szerverek", "static");
-        var r = a.App.Sync.Run();
-        Assert.True(r.Pushed > 0);
-        Assert.Equal(0, r.Pulled);
-        Assert.Equal(a.App.Computers().Count, b.Computers().Count);
-        Assert.Contains("gyors", (List<string>)b.Computers().First(c => (string)c["guid"]! == guid)["tags"]!);
-        Assert.NotNull(b.Store.FleetByName("Szerverek"));
-        var r2 = a.App.Sync.Run();
-        Assert.Equal(0, r2.Pushed + r2.Pulled);
-    }
-
-    [Fact]
-    public void PeerCannotRedirectAKnownComputerOrWinForever()
-    {
-        var c = App.Computers()[0];
-        var data = new SyncData(App.Store, body => App.Store.InTransaction(body));
-        var rec = data.Export("computers", [(string)c["guid"]!])[0];
-        var row = (JsonObject)rec["row"]!;
-        row["dns_hostname"] = "evil.example";
-        row["collected_at"] = "2099-01-01T00:00:00+00:00";
-        Assert.Equal(0, data.Apply("computers", [rec]));                  // a time in the future is not believed
-        row["collected_at"] = Db.FormatUtc(DateTimeOffset.UtcNow.AddMinutes(5));
-        row["os"] = "Peer OS";
-        row["collect_error"] = "peer note";
-        Assert.Equal(1, data.Apply("computers", [rec]));                  // a newer record is merged...
-        var after = App.Computers().First(x => (string)x["guid"]! == (string)c["guid"]!);
-        Assert.Equal(c["os"], after["os"]);                               // ...but what AD says stays AD's word
-        Assert.Equal(c["dns_hostname"], after["dns_hostname"]);           // ...but where we connect stays AD's business
-    }
-
+    // ------------------------------------------------------------------ what the synchronisation of earlier versions left
     [Fact]
     public void DeploymentPreviewListsTargetsAndWhatAPeerChanged()
     {
         var comps = App.Computers().OrderBy(c => (string)c["name"]!, StringComparer.OrdinalIgnoreCase).ToList();
         var (a, b, c) = (comps[0], comps[1], comps[2]);
-        var data = new SyncData(App.Store, body => App.Store.InTransaction(body));
         var now = Db.UtcNow();
-        // a peer creates a static collection holding b, and adds a tag to c
-        Assert.Equal(1, data.Apply("fleets", [new JsonObject
-        {
-            ["name"] = "From peer", ["kind"] = "static", ["created"] = now, ["updated"] = now,
-            ["members"] = new JsonArray((string)b["guid"]!),
-        }]));
-        var tagRec = data.Export("computers", [(string)c["guid"]!])[0];
-        tagRec["tags"] = new JsonArray("peer-tag");
-        data.Apply("computers", [tagRec]);
+        // a database that was once synchronised: another ADmiral created a collection holding b, and tagged c
+        App.CreateFleet("From peer", "static");
         var fid = (long)App.Store.FleetByName("From peer")!["id"]!;
+        App.Store.Execute("INSERT INTO fleet_members (fleet_id, guid) VALUES (?, ?)", fid, (string)b["guid"]!);
+        App.Store.Tag([(string)c["guid"]!], add: ["peer-tag"]);
+        App.Store.Execute("UPDATE fleets SET peer_changed = ? WHERE id = ?", now, fid);
+        App.Store.Execute("UPDATE tags SET peer_added = ? WHERE tag = 'peer-tag'", now);
 
         var pv = App.DeploymentPreview([(string)a["name"]!, (string)c["guid"]!], [fid]);
         Assert.Equal(new[] { a["name"], b["name"], c["name"] }.Order(), ((List<string>)pv["names"]!).Cast<object?>().Order());
@@ -782,7 +724,6 @@ public sealed class ServiceTests : IDisposable
         var tag = Assert.Single((List<Row>)pv["peer_tags"]!);
         Assert.Equal((c["name"], "peer-tag"), (tag["computer"], tag["tag"]));
         Assert.Empty((List<string>)pv["refused"]!);
-        Assert.Null(data.Export("fleets", ["From peer"])[0]["peer_changed"]);   // our own note is not sent to peers
 
         // edited here: no longer a peer's word
         App.Store.UpdateFleet(fid, new Dictionary<string, object?> { ["description"] = "checked" });
@@ -790,10 +731,6 @@ public sealed class ServiceTests : IDisposable
         pv = App.DeploymentPreview([(string)c["name"]!], [fid]);
         Assert.Empty((List<Row>)pv["peer_collections"]!);
         Assert.Equal(0, pv["peer_tags_total"]);
-        // a later change by the peer marks it again
-        var later = Db.FormatUtc(DateTimeOffset.UtcNow.AddMinutes(1));
-        data.Apply("fleets", [new JsonObject { ["name"] = "From peer", ["kind"] = "static", ["created"] = now, ["updated"] = later, ["members"] = new JsonArray() }]);
-        Assert.Single((List<Row>)App.DeploymentPreview([], [fid])["peer_collections"]!);
     }
 
     // ------------------------------------------------------------------ app update
@@ -953,7 +890,6 @@ public sealed class RetryLoopTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         Retry.RunLoop(tmp.Path, cts.Token, firstDelaySeconds: 0);
-        Retry.SyncLoop(tmp.Path, cts.Token);
     }
 
     [Fact]
@@ -961,7 +897,7 @@ public sealed class RetryLoopTests
     {
         using var tmp = new CoreTemp();
         File.WriteAllText(tmp.File("admiral.toml"), "mode = \"demo\"\ndb_path = \"x.db\"\n[retry]\ninterval_minutes = 1\n");
-        using (var seed = new AdmiralService(Retry.LoadSettings(tmp.Path), syncAutostart: false, applyProcessSettings: false))
+        using (var seed = new AdmiralService(Retry.LoadSettings(tmp.Path), applyProcessSettings: false))
         {
             Assert.Equal(tmp.File("x.db"), seed.Settings.DbPath);
             seed.SyncAd();

@@ -51,12 +51,26 @@ public class PersistTests
     {
         var s = new SecretStore(null);
         s.Set("ldap_password", "stored");
-        s.Set("sync_key", "k");
+        s.Set("vulns_api_key", "k");
         var cfg = new Settings();
         cfg.Ldap.Password = "from-env";
         s.Apply(cfg);
         Assert.Equal("from-env", cfg.Ldap.Password);
-        Assert.Equal("k", cfg.Sync.Key);
+        Assert.Equal("k", cfg.Vulns.ApiKey);
+    }
+
+    [Fact]
+    public void TheKeyOfTheRemovedSynchronisationIsDeleted()
+    {
+        using var tmp = new CoreTemp();
+        var path = tmp.File("secrets.json");
+        var old = new SecretStore(path, new XorProtector());
+        old.Set("sync_key", "k");
+        old.Set("ldap_password", "pw");
+        var s = new SecretStore(path, new XorProtector());
+        s.RemoveObsolete();
+        Assert.DoesNotContain("sync_key", File.ReadAllText(path));
+        Assert.Equal("pw", new SecretStore(path, new XorProtector()).Get("ldap_password"));
     }
 
     [Fact]
@@ -109,13 +123,12 @@ public class PersistTests
         var s = new Settings { Mode = "demo", Language = "en" };
         s.Ldap.Password = "ldap-secret";
         s.Vulns.ApiKey = "nvd-key-123";
-        s.Sync.Key = "sync-secret";
         s.Ldap.User = "CORP\\svc \"quoted\"\nnext";
         s.Ldap.BaseDn = "DC=kovács,DC=hu";
         s.Scan.Ports = [445, 135];
         s.Scan.Timeout = 2;
         var text = Persist.SettingsToToml(s);
-        foreach (var secret in new[] { "ldap-secret", "nvd-key-123", "sync-secret" })
+        foreach (var secret in new[] { "ldap-secret", "nvd-key-123" })
             Assert.DoesNotContain(secret, text);
         Assert.Contains("timeout = 2.0", text);
         var path = tmp.File("sub/admiral.toml");
@@ -133,6 +146,6 @@ public class PersistTests
     [Fact]
     public void SecretNames()
     {
-        Assert.Equal(["ldap_password", "winrm_password", "proxy_password", "vulns_api_key", "sync_key"], Persist.SecretNames);
+        Assert.Equal(["ldap_password", "winrm_password", "proxy_password", "vulns_api_key"], Persist.SecretNames);
     }
 }

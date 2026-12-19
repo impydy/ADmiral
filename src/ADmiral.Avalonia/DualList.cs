@@ -10,7 +10,7 @@ namespace ADmiral.Ui;
 internal sealed record Choice(string Id, string Label, string Group = "", string Hint = "");
 
 /// <summary>Two lists side by side - the available items and the chosen ones - with move buttons in the middle; a double
-/// click moves one item (port of app.js dualList). Ordered: Up / Down buttons, the chosen order is kept.</summary>
+/// click moves one item. Ordered: Up / Down buttons, the chosen order is kept.</summary>
 internal sealed class DualList
 {
     private sealed record Line(Choice? Item, string Text);

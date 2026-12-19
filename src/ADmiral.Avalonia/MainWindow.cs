@@ -94,7 +94,11 @@ internal sealed partial class MainWindow : Window
         SizeChanged += (_, _) => { if (_treeCol.Width.IsAuto) _treeCol.MaxWidth = Math.Max(160, _workspace.Bounds.Width * 0.45); };
         ActualThemeVariantChanged += (_, _) => TitleBar();
         Closing += OnClosing;
-        Closed += (_, _) => _closed.Cancel();
+        Closed += (_, _) =>
+        {
+            _closed.Cancel();
+            DeletePrinted();
+        };
         Opened += (_, _) =>
         {
             TitleBar();
@@ -150,7 +154,7 @@ internal sealed partial class MainWindow : Window
     internal static string ErrorText(Exception exc)
     {
         if (exc is ArgumentException { ParamName: { } p } a) return a.Message.Replace($" (Parameter '{p}')", "", StringComparison.Ordinal);
-        if (exc is ArgumentException or NotFound or JobBusy or RetryServiceError or RuleError or PackageError or PacError or PrinterError or SyncError or SnmpError)
+        if (exc is ArgumentException or NotFound or JobBusy or RetryServiceError or RuleError or PackageError or PacError or PrinterError or SnmpError)
             return exc.Message;
         Log.Logger.LogError(exc, "Window: unexpected {Type}", exc.GetType().Name);
         return $"{exc.GetType().Name}: {Diag.Redact(exc.Message)}";
@@ -165,7 +169,14 @@ internal sealed partial class MainWindow : Window
         DispatcherTimer.RunOnce(() => _toasts.Children.Remove(box), TimeSpan.FromSeconds(bad ? 8 : 4));
     }
 
-    public void Todo() => Toast(T("av.todo_fn"));
+    /// <summary>A message that stays until the returned action is called.</summary>
+    private Action Busy(string text)
+    {
+        var box = Ui.Boxed(Ui.Text(text, "st-run"), padding: new Thickness(12, 8));
+        box.HorizontalAlignment = HorizontalAlignment.Right;
+        _toasts.Children.Add(box);
+        return () => _toasts.Children.Remove(box);
+    }
 
     public Task SetClipboard(string text) => Clipboard?.SetTextAsync(text) ?? Task.CompletedTask;
 
@@ -195,6 +206,27 @@ internal sealed partial class MainWindow : Window
         if (await SaveFile(name, new System.Text.UTF8Encoding(false).GetBytes(text)) is not { } path) return false;
         Toast(T("exp.saved", ("path", path)));
         return true;
+    }
+
+    private readonly List<string> _printed = [];
+
+    /// <summary>Write a PDF into an own temporary folder of this user and open it; the folders are removed when the window closes.</summary>
+    public async Task OpenPdf(string name, byte[] pdf)
+    {
+        var dir = Directory.CreateTempSubdirectory("admiral-print-").FullName;
+        _printed.Add(dir);
+        var path = Path.Combine(dir, DesktopLogic.SafeFileName(name + ".pdf"));
+        await File.WriteAllBytesAsync(path, pdf);
+        if (!_uiTest && !await Launcher.LaunchFileInfoAsync(new FileInfo(path))) Toast(T("av.no_pdf"), bad: true);
+    }
+
+    private void DeletePrinted()
+    {
+        foreach (var dir in _printed)
+        {
+            try { Directory.Delete(dir, true); }
+            catch (Exception exc) when (exc is IOException or UnauthorizedAccessException) { }          // still open in the viewer
+        }
     }
 
     public Task OpenFolder(string path)
@@ -318,14 +350,26 @@ internal sealed partial class MainWindow : Window
             foreach (var (id, icon) in items) top.Children.Add(id == "-" ? Line(new Thickness(6, 7)) : Section(id, icon));
         }
         var bottom = new StackPanel { Children = { Item("coffee", T("nav.support"), false, SupportDialog), Section("settings", "settings") } };
-        _rail.Width = folded ? 60 : 188;
+        var width = folded ? 60 : 188;
+        _rail.Width = width;
         _rail.Padding = folded ? new Thickness(6, 10) : new Thickness(8, 10);
-        _rail.Child = new DockPanel { Children = { bottom.Docked(Dock.Bottom), new ScrollViewer { Content = top, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } } };
+        var scroll = new ScrollViewer { Content = top, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // in a low window the scroll bar gets its own room beside the items
+        var foot = new Border { Child = bottom, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 3, 0, 0) };
+        scroll.ScrollChanged += (_, _) =>
+        {
+            if (scroll.Extent.Height > scroll.Viewport.Height + 0.5) foot.Res(Border.BorderBrushProperty, "Border");        // the list goes on below
+            else foot.BorderBrush = null;
+            if (_rail.Child is DockPanel d && d.Children.Contains(scroll))
+                _rail.Width = width + (scroll.Extent.Height > scroll.Viewport.Height + 0.5 ? Math.Max(0, scroll.Bounds.Width - scroll.Viewport.Width) : 0);
+        };
+        _rail.Child = new DockPanel { Children = { foot.Docked(Dock.Bottom), scroll } };
     }
 
     public void SetSection(string id)
     {
         if (State.Section == "settings") App.ApplyTheme(Service.Settings.Theme);        // an unsaved theme preview ends here
+        if (State.Section == "message" && id != "message") _msg = new MessageForm();         // leaving the page empties the form
         State.Section = id;
         State.Store.Set("section", id);
         RenderRail();
@@ -416,7 +460,7 @@ internal sealed partial class MainWindow : Window
 
     private void UpdateStatus()
     {
-        _sbLeft.Text = _grid is not null
+        _sbLeft.Text = _pageStatus is not null ? _pageStatus : _grid is not null
             ? T("sb.count", ("n", _list.Count)) + (State.Selected.Count > 0 ? " " + T("sb.selected", ("n", State.Selected.Count)) : "")
             : T("sb.count", ("n", State.Computers.Count));
         if (State.JobRunning)
@@ -427,8 +471,8 @@ internal sealed partial class MainWindow : Window
         }
         else
         {
-            _sbRight.Text = T("sb.idle");
-            _sbMid.Content = Ui.Text(Service.IsDemo ? T("sb.demo") : "", "muted", 12.5);
+            _sbRight.Text = T(_upload is null ? "sb.idle" : "pk.up.busy");
+            _sbMid.Content = _upload is { } u ? UploadBar(u) : Ui.Text(Service.IsDemo ? T("sb.demo") : "", "muted", 12.5);
         }
     }
 
@@ -508,10 +552,15 @@ internal sealed partial class MainWindow : Window
                 e.Handled = true;
                 _layerStack[^1].Close();
             }
-            else if (_computer is not null && _layerStack.Count == 1 && e.KeyModifiers == KeyModifiers.Alt && e.Key is Key.Left or Key.Right)
+            else if (_layerStack[^1].Window is { } win && e.KeyModifiers == KeyModifiers.Alt && e.Key is Key.Left or Key.Right)
             {
                 e.Handled = true;
-                _computer.Step(e.Key == Key.Left ? -1 : 1);
+                win.Step(e.Key == Key.Left ? -1 : 1);
+            }
+            else if (_layerStack[^1].Window is { } shown && ctrl && e.Key == Key.P)
+            {
+                e.Handled = true;
+                shown.PrintShown();
             }
             return;
         }

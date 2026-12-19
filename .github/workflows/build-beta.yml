@@ -54,12 +54,14 @@ jobs:
         run: |
           dotnet test tests/ADmiral.Tests -c Release --no-build --logger "console;verbosity=normal"
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet test tests/ADmiral.Avalonia.Tests -c Release --no-build --logger "console;verbosity=normal"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Publish (self-contained folder used by the installer)
         shell: pwsh
         run: |
-          dotnet publish src/ADmiral.Desktop -c Release -r win-x64 --self-contained -o dist\ADmiral
+          dotnet publish src/ADmiral.Avalonia -c Release -r win-x64 --self-contained -o dist\ADmiral
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          foreach ($f in 'ADmiral.exe', 'WebView2Loader.dll', 'wwwroot\index.html', 'wwwroot\app.js') {
+          foreach ($f in 'ADmiral.exe', 'ADmiral.Core.dll', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll') {
             if (-not (Test-Path "dist\ADmiral\$f")) { throw "$f missing from the publish folder" }
           }
       - name: Sign ADmiral.exe
@@ -78,7 +80,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
             } finally { Remove-Item $pfx -Force }
           }
-          Sign-Files @("dist\ADmiral\ADmiral.exe", "dist\ADmiral\ADmiral.dll", "dist\ADmiral\ADmiral.Core.dll", "dist\ADmiral\ADmiral.Web.dll")
+          Sign-Files @("dist\ADmiral\ADmiral.exe", "dist\ADmiral\ADmiral.dll", "dist\ADmiral\ADmiral.Core.dll")
       - name: Self-test of the published folder
         shell: pwsh
         run: |
@@ -91,7 +93,6 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile packaging\MicrosoftEdgeWebview2Setup.exe
           & $iscc /Qp "/DAppVersion=${{ steps.ver.outputs.numeric }}" "/DVersionLabel=${{ steps.ver.outputs.label }}" `
             "/DSourceDir=$((Resolve-Path dist\ADmiral).Path)" packaging\installer.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }

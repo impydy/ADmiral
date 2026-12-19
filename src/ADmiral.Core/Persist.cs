@@ -35,7 +35,7 @@ public sealed class DpapiProtector : ISecretProtector
     public byte[] Unprotect(byte[] data) => ProtectedData.Unprotect(data, Entropy, DataProtectionScope.CurrentUser);
 }
 
-/// <summary>Named secrets (ldap_password, winrm_password, proxy_password, vulns_api_key, sync_key).</summary>
+/// <summary>Named secrets (ldap_password, winrm_password, proxy_password, vulns_api_key).</summary>
 public sealed class SecretStore
 {
     private readonly Lock _lock = new();
@@ -120,6 +120,18 @@ public sealed class SecretStore
         }
     }
 
+    /// <summary>Drop the saved secrets no version uses any more (the key of the removed synchronisation).</summary>
+    public void RemoveObsolete()
+    {
+        const string SyncKey = "sync_key";
+        if (Get(SyncKey).Length == 0 && !IsForeign(SyncKey)) return;
+        try { Set(SyncKey, null); }
+        catch (Exception exc) when (exc is IOException or UnauthorizedAccessException)
+        {
+            Log.Logger.LogWarning("The unused sync key could not be removed from {Path}: {Error}", Path, exc.Message);
+        }
+    }
+
     /// <summary>Fill the secrets of <paramref name="settings"/> from the store unless the environment already supplied them.</summary>
     public void Apply(Settings settings)
     {
@@ -135,7 +147,7 @@ public sealed class SecretStore
 
 public static class Persist
 {
-    /// <summary>The names of the secrets in the store: ldap_password, winrm_password, proxy_password, vulns_api_key, sync_key.</summary>
+    /// <summary>The names of the secrets in the store: ldap_password, winrm_password, proxy_password, vulns_api_key.</summary>
     public static readonly IReadOnlyList<string> SecretNames = [.. Config.SecretFields.Select(kv => $"{kv.Key}_{kv.Value}")];
 
     /// <summary>A TOML value (string, bool, integer, float or list of them).</summary>

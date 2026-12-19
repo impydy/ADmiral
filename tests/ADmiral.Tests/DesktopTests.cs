@@ -5,8 +5,7 @@ using ADmiral.Core;
 
 namespace ADmiral.Tests;
 
-// Port of tests/test_desktop.py + tests/test_desktop_launcher.py (the parts that are not WinForms / WebView2) and the
-// winservice parts of tests/test_service.py, against src/ADmiral.Core/DesktopLogic.cs.
+// src/ADmiral.Core/DesktopLogic.cs: the data folder, the arguments, the links, log packages and the service command line.
 
 public sealed class DesktopDataDirTests
 {
@@ -68,14 +67,6 @@ public sealed class DesktopDataDirTests
         string? Get(string n) => n == "A" ? "1" : null;
         Assert.Equal("1/1/$B/%A%", DesktopLogic.ExpandVars("$A/${A}/$B/%A%", Get, windows: false));
         Assert.Equal("1/%B%", DesktopLogic.ExpandVars("%A%/%B%", Get, windows: true));
-    }
-
-    [Fact]
-    public void WebViewProfileIsPerUser()
-    {
-        var vars = new Dictionary<string, string> { ["LOCALAPPDATA"] = @"C:\Users\x\AppData\Local" };
-        Assert.Equal(Path.Combine(@"C:\Users\x\AppData\Local", "ADmiral", "webview"), DesktopLogic.WebViewDir("/data", Env(null, vars, true)));
-        Assert.Equal(Path.Combine("/data", "webview"), DesktopLogic.WebViewDir("/data", Env(null, vars, false)));
     }
 
     private sealed class FakeAcl(params IReadOnlyList<string>[] answers) : IFileSecurity
@@ -240,16 +231,6 @@ public sealed class DesktopDataDirTests
     }
 
     [Fact]
-    public void TokenIsRandomPerLaunch()
-    {
-        var t1 = DesktopLogic.NewToken();
-        var t2 = DesktopLogic.NewToken();
-        Assert.Equal(43, t1.Length);                                   // 32 bytes, base64url without padding
-        Assert.NotEqual(t1, t2);
-        Assert.Matches("^[A-Za-z0-9_-]+$", t1);
-    }
-
-    [Fact]
     public void ParseArgs()
     {
         Assert.Equal(new DesktopArgs(), DesktopLogic.ParseArgs([]));
@@ -286,19 +267,20 @@ public sealed class DesktopDataDirTests
         Assert.Contains("administrator", text);
     }
 
+}
+
+public sealed class DesktopFailureTests
+{
     [Fact]
-    public void StartupFailureExplainsWebView2()
+    public void StartupFailureNamesTheErrorAndTheLog()
     {
-        var text = DesktopLogic.StartupFailureText(new InvalidOperationException("WebView2 runtime missing"), "/d");
-        Assert.Contains("WebView2 Runtime", text);
+        var text = DesktopLogic.StartupFailureText(new IOException("disk full"), "/d");
+        Assert.Contains("disk full", text);
         Assert.Contains("admiral.log", text);
-        var other = DesktopLogic.StartupFailureText(new IOException("disk full"), "/d");
-        Assert.DoesNotContain("WebView2", other);
-        Assert.Contains("disk full", other);
     }
 }
 
-public sealed class DesktopNavigationTests
+public sealed class DesktopLinkTests
 {
     [Fact]
     public void OpenUrlOnlyOpensTheProjectsOwnLinks()
@@ -317,289 +299,57 @@ public sealed class DesktopNavigationTests
             Assert.False(DesktopLogic.IsAllowedExternalUrl(bad, out _), bad);
     }
 
-    [Fact]
-    public void NavigationOnlyWithinTheLocalOrigin()
-    {
-        var origin = new Uri("http://127.0.0.1:51234");
-        Assert.True(DesktopLogic.IsLocalOrigin("http://127.0.0.1:51234/?token=x", origin));
-        Assert.True(DesktopLogic.IsLocalOrigin("http://127.0.0.1:51234/static/app.js", origin));
-        Assert.True(DesktopLogic.IsLocalOrigin("about:blank", origin));
-        foreach (var bad in new[] { "http://127.0.0.1:51235/", "https://127.0.0.1:51234/", "http://localhost:51234/", "http://evil.example/",
-                                    "http://user@127.0.0.1:51234/", "file:///C:/", "data:text/html,x", "", "javascript:alert(1)" })
-            Assert.False(DesktopLogic.IsLocalOrigin(bad, origin), bad);
-        Assert.True(DesktopLogic.IsLocalDownload("blob:http://127.0.0.1:51234/0d9f", origin));
-        Assert.True(DesktopLogic.IsLocalDownload("http://127.0.0.1:51234/api/x.csv", origin));
-        Assert.False(DesktopLogic.IsLocalDownload("blob:https://evil.example/1", origin));
-        Assert.False(DesktopLogic.IsLocalDownload("https://evil.example/x.exe", origin));
-    }
-
-    [Fact]
-    public void InjectedNavigationsNeverLeaveTheLocalOriginNorStartTheBrowser()
-    {
-        var origin = new Uri("http://127.0.0.1:51234");
-        const DesktopLogic.NavigationAction allow = DesktopLogic.NavigationAction.Allow, refuse = DesktopLogic.NavigationAction.Refuse;
-        // own pages, main frame or frame
-        Assert.Equal(allow, DesktopLogic.DecideNavigation("http://127.0.0.1:51234/?token=x", origin, false, true));
-        Assert.Equal(allow, DesktopLogic.DecideNavigation("http://127.0.0.1:51234/static/x", origin, false, false));
-        Assert.Equal(allow, DesktopLogic.DecideNavigation("about:blank", origin, false, false));
-        // an injected <meta http-equiv=refresh> / script / frame (not user initiated): refused, even to ADmiral's own links
-        foreach (var url in new[] { "https://evil.example/", "http://127.0.0.1:51235/", "http://localhost:51234/", "data:text/html,x",
-                                    "javascript:alert(1)", "file:///C:/", "https://tidecrestlabs.com/", "https://github.com/impydy/ADmiral/issues", "" })
-        {
-            Assert.Equal(refuse, DesktopLogic.DecideNavigation(url, origin, false, true));
-            Assert.Equal(refuse, DesktopLogic.DecideNavigation(url, origin, false, false));
-            Assert.Equal(refuse, DesktopLogic.DecideNavigation(url, origin, true, false));      // a frame never opens the browser
-        }
-        Assert.Equal(refuse, DesktopLogic.DecideNavigation("about:blank", origin, false, true));  // the app is never blanked
-        Assert.Equal(refuse, DesktopLogic.DecideNavigation("https://evil.example/", origin, true, true));
-        // a click on one of ADmiral's own links: cancelled in the window, opened in the browser
-        Assert.Equal(DesktopLogic.NavigationAction.OpenExternal, DesktopLogic.DecideNavigation("https://tidecrestlabs.com/", origin, true, true));
-    }
-
-    [Fact]
-    public void BridgeScriptDefinesThePywebviewApiForTheLocalOriginOnly()
-    {
-        var js = DesktopLogic.BridgeScript(new Uri("http://127.0.0.1:51234/"));
-        Assert.Contains("\"http://127.0.0.1:51234\"", js);
-        Assert.Contains("pywebview", js);
-        Assert.Contains("window.top !== window", js);
-        foreach (var m in DesktopLogic.BridgeMethods) Assert.Contains($"\"{m}\"", js);
-    }
 }
 
-public sealed class DesktopBridgeTests
+public sealed class DesktopFileTests
 {
-    private sealed class FakeShell(string? picked) : IDesktopShell
+    [Fact]
+    public void AProposedFileNameHasNoFolderPart()
     {
-        public string? Picked { get; set; } = picked;
-        public string? Suggested { get; private set; }
-        public List<string> Folders { get; } = [];
-        public List<Uri> Urls { get; } = [];
-        public bool Quitted { get; private set; }
-
-        public string? PickSaveFile(string suggestedName)
-        {
-            Suggested = suggestedName;
-            return Picked;
-        }
-
-        public void OpenFolder(string path) => Folders.Add(path);
-        public void OpenUrl(Uri url) => Urls.Add(url);
-        public void Quit() => Quitted = true;
-        public List<string> Themes { get; } = [];
-        public void SetTheme(string theme) => Themes.Add(theme);
+        Assert.Equal("evil.txt", DesktopLogic.SafeFileName(@"..\..\Windows\evil.txt"));
+        Assert.Equal("passwd", DesktopLogic.SafeFileName("../../etc/passwd"));
+        Assert.Equal("a b.csv", DesktopLogic.SafeFileName("a b<>:\"|?*.csv"));
+        Assert.Equal("export.txt", DesktopLogic.SafeFileName(null));
+        Assert.Equal("export.txt", DesktopLogic.SafeFileName("..\n"));
     }
 
     [Fact]
-    public void SetThemeRepaintsTheTitleBar()
+    public void LogsFolderAcceptsOnlyAPackageId()
     {
-        using var tmp = new CoreTemp();
-        var shell = new FakeShell(null);
-        var b = new DesktopBridge(shell, tmp.Path);
-        Assert.True(JsonNode.Parse(b.Handle("""{"id": 1, "method": "set_theme", "args": ["dark"]}"""))!["ok"]!.GetValue<bool>());
-        Assert.True(JsonNode.Parse(b.Handle("""{"id": 2, "method": "set_theme", "args": ["system"]}"""))!["ok"]!.GetValue<bool>());
-        Assert.False(JsonNode.Parse(b.Handle("""{"id": 3, "method": "set_theme", "args": ["pink"]}"""))!["ok"]!.GetValue<bool>());
-        Assert.Equal(["dark", "system"], shell.Themes);
-
-        Assert.True(DesktopLogic.TitleBarDark("dark", windowsDark: false));
-        Assert.False(DesktopLogic.TitleBarDark("light", windowsDark: true));
-        Assert.True(DesktopLogic.TitleBarDark("system", windowsDark: true));
-        Assert.False(DesktopLogic.TitleBarDark("system", windowsDark: false));
-        Assert.True(DesktopLogic.TitleBarDark(null, windowsDark: true));
-        Assert.Equal((0x2B2B2B, 0xE8E8E8), DesktopLogic.TitleBarColors(dark: true));
-        Assert.Equal((0xFFFFFF, 0x1B1B1B), DesktopLogic.TitleBarColors(dark: false));
-    }
-
-    [Fact]
-    public void SaveFileAndQuit()
-    {
-        using var tmp = new CoreTemp();
-        var target = tmp.File("out.txt");
-        var shell = new FakeShell(target);
-        var b = new DesktopBridge(shell, tmp.Path);
-        Assert.Equal(target, b.SaveFile("x.txt", "ő\r\nű"));
-        Assert.Equal(Encoding.UTF8.GetBytes("ő\r\nű"), File.ReadAllBytes(target));     // newlines kept as given, no BOM
-        Assert.Equal("x.txt", shell.Suggested);
-        Assert.Equal(target, b.SaveBinary("t.xlsx", Convert.ToBase64String([1, 2, 3])));
-        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(target));
-        Assert.Throws<ArgumentException>(() => b.SaveBinary("t.xlsx", "not base64!"));
-        b.SaveFile(@"..\..\Windows\evil.txt", "a");
-        Assert.Equal("evil.txt", shell.Suggested);                                     // no folder part in the proposal
-        shell.Picked = null;                                                            // cancelled
-        Assert.Null(b.SaveFile("x.txt", "a"));
-        Assert.Null(b.SaveBinary("x.bin", "AA=="));
-        b.Call("quit", _ => "");
-        Assert.True(shell.Quitted);
-    }
-
-    [Fact]
-    public void HandleSpeaksThePromiseProtocol()
-    {
-        using var tmp = new CoreTemp();
-        var shell = new FakeShell(tmp.File("a.csv"));
-        var b = new DesktopBridge(shell, tmp.Path);
-        var ok = JsonNode.Parse(b.Handle("""{"id": 7, "method": "save_file", "args": ["a.csv", "x;y"]}"""))!;
-        Assert.Equal(7, ok["id"]!.GetValue<long>());
-        Assert.True(ok["ok"]!.GetValue<bool>());
-        Assert.Equal(tmp.File("a.csv"), ok["result"]!.GetValue<string>());
-        var bad = JsonNode.Parse(b.Handle("""{"id": 8, "method": "__proto__", "args": []}"""))!;
-        Assert.False(bad["ok"]!.GetValue<bool>());
-        Assert.Contains("unknown bridge method", bad["error"]!.GetValue<string>());
-        var refused = JsonNode.Parse(b.Handle("""{"id": 9, "method": "open_url", "args": ["https://evil.example/"]}"""))!;
-        Assert.Equal("this link is not allowed", refused["error"]!.GetValue<string>());
-        Assert.Empty(shell.Urls);
-        Assert.False(JsonNode.Parse(b.Handle("not json"))!["ok"]!.GetValue<bool>());
-        Assert.False(JsonNode.Parse(b.Handle("""{"method": "quit"}"""))!["ok"]!.GetValue<bool>());     // no id
-        Assert.False(shell.Quitted);
-        var cancelled = JsonNode.Parse(b.Handle("""{"id": 10, "method": "save_file", "args": [1, 2]}"""))!;   // non-string args
-        Assert.True(cancelled["ok"]!.GetValue<bool>());
-    }
-
-    [Fact]
-    public void ExposesExactlyThePythonBridgeMethods()
-    {
-        Assert.Equal(["computer_management", "event_viewer", "open_data_folder", "open_logs_folder", "open_url", "quit", "remote_assist", "save_binary", "save_file", "save_log_package", "set_theme"],
-                     DesktopLogic.BridgeMethods.Order(StringComparer.Ordinal));
-        using var tmp = new CoreTemp();
-        var b = new DesktopBridge(new FakeShell(null), tmp.Path, remoteAssist: _ => { }, logFolder: () => tmp.Path);
-        foreach (var m in DesktopLogic.BridgeMethods.Where(m => m != "quit"))
-        {
-            try { b.Call(m, _ => ""); }
-            catch (ArgumentException exc) { Assert.DoesNotContain("unknown bridge method", exc.Message); }
-            catch (InvalidOperationException) { }
-        }
-    }
-
-    [Fact]
-    public void OpenUrlOpensOnlyAllowedLinks()
-    {
-        using var tmp = new CoreTemp();
-        var shell = new FakeShell(null);
-        var b = new DesktopBridge(shell, tmp.Path);
-        b.OpenUrl("https://github.com/impydy/ADmiral/issues/new?title=Log%20package");
-        Assert.Throws<ArgumentException>(() => b.OpenUrl("https://github.com/impydy/ADmiral-fake/issues"));
-        Assert.Single(shell.Urls);
-        b.Call("open_data_folder", _ => "");
-        Assert.Equal([tmp.Path], shell.Folders);
-    }
-
-    [Fact]
-    public void OpenLogsFolderAcceptsOnlyAPackageId()
-    {
-        using var tmp = new CoreTemp();
-        var shell = new FakeShell(null);
-        var b = new DesktopBridge(shell, tmp.Path, logFolder: () => tmp.Path);
-        b.OpenLogsFolder("");
-        Assert.Equal([tmp.Path], shell.Folders);
-        b.OpenLogsFolder("ADM-AB12-CD34");                                  // a package that does not exist: nothing opened
-        Assert.Single(shell.Folders);
-        Directory.CreateDirectory(Path.Combine(tmp.Path, LogReport.OutDir, "ADM-AB12-CD34"));
-        b.OpenLogsFolder("ADM-AB12-CD34");
-        Assert.Equal(Path.Combine(tmp.Path, LogReport.OutDir, "ADM-AB12-CD34"), shell.Folders[^1]);
+        Assert.Equal("/logs", DesktopLogic.LogsFolder("/logs", "/data", ""));
+        Assert.Equal(Path.Combine("/data", "logs"), DesktopLogic.LogsFolder(null, "/data", ""));
+        Assert.Equal(Path.Combine("/logs", LogReport.OutDir, "ADM-AB12-CD34"), DesktopLogic.LogsFolder("/logs", "/data", "ADM-AB12-CD34"));
         foreach (var bad in new[] { "..", "../../Windows", "ADM-AB12-CD34\\..\\..", "C:\\Windows", "adm-ab12-cd34x", "ADM-AB12-CD34\n" })
-            Assert.Throws<ArgumentException>(() => b.OpenLogsFolder(bad));
-        Assert.Equal(Path.Combine(tmp.Path, "logs"), DesktopLogic.LogsFolder(null, tmp.Path, ""));
+            Assert.Throws<ArgumentException>(() => DesktopLogic.LogsFolder("/logs", "/data", bad));
     }
 
     [Fact]
-    public void SaveLogPackageWritesAZipOfThePackageOnly()
+    public void TheLogPackageZipHoldsThePackageOnly()
     {
         using var tmp = new CoreTemp();
         var pkg = Path.Combine(tmp.Path, LogReport.OutDir, "ADM-AB12-CD34");
         Directory.CreateDirectory(pkg);
         File.WriteAllText(Path.Combine(pkg, "README.txt"), "hello");
         File.WriteAllText(Path.Combine(pkg, "admiral.log"), "log");
-        var target = tmp.File("out.zip");
-        var b = new DesktopBridge(new FakeShell(target), tmp.Path, logFolder: () => tmp.Path);
-        Assert.Equal(target, b.SaveLogPackage("ADM-AB12-CD34"));
-        using (var zip = System.IO.Compression.ZipFile.OpenRead(target))
+        using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(DesktopLogic.LogPackageZip(tmp.Path, tmp.Path, "ADM-AB12-CD34"))))
             Assert.Equal(["README.txt", "admiral.log"], zip.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
-        Assert.Throws<InvalidOperationException>(() => b.SaveLogPackage("ADM-ZZ12-CD34"));            // no such package
+        Assert.Throws<InvalidOperationException>(() => DesktopLogic.LogPackageZip(tmp.Path, tmp.Path, "ADM-ZZ12-CD34"));      // no such package
         foreach (var bad in new[] { "", "..", "ADM-AB12-CD34\\..", "C:\\Windows" })
-            Assert.Throws<ArgumentException>(() => b.SaveLogPackage(bad));
-        Assert.Null(new DesktopBridge(new FakeShell(null), tmp.Path, logFolder: () => tmp.Path).SaveLogPackage("ADM-AB12-CD34"));   // cancelled
+            Assert.Throws<ArgumentException>(() => DesktopLogic.LogPackageZip(tmp.Path, tmp.Path, bad));
     }
 
     [Fact]
-    public void RemoteAssistGoesThroughTheValidatedCommand()
+    public void RemoteToolsGetTheHostAsOneValidatedArgument()
     {
-        using var tmp = new CoreTemp();
-        var started = new List<string>();
-        var b = new DesktopBridge(new FakeShell(null), tmp.Path,
-                                  remoteAssist: h => started.Add(string.Join(" ", AdmiralService.RemoteAssistStartInfo(h).ArgumentList)));
-        b.Call("remote_assist", _ => " pc01.corp.local ");
-        Assert.Equal(["/offerra pc01.corp.local"], started);
-        foreach (var bad in new[] { "", "a b", "pc; calc", "pc&calc", "-x", "pc|1", "$(x)", new string('a', 300) })
-            Assert.Throws<ArgumentException>(() => b.Call("remote_assist", _ => bad));
-        Assert.Throws<InvalidOperationException>(() => new DesktopBridge(new FakeShell(null), tmp.Path).Call("remote_assist", _ => "pc01"));
-    }
-
-    [Fact]
-    public void EventViewerGoesThroughTheValidatedCommand()
-    {
-        using var tmp = new CoreTemp();
-        var started = new List<string>();
-        var b = new DesktopBridge(new FakeShell(null), tmp.Path, eventViewer: h => started.Add(string.Join(" ", AdmiralService.EventViewerStartInfo(h).ArgumentList)));
-        b.Call("event_viewer", _ => " pc01.corp.local ");
-        Assert.Equal(["pc01.corp.local"], started);
-        foreach (var bad in new[] { "", "a b", "pc; calc", "/s", "-x", "pc|1", new string('a', 300) })
-            Assert.Throws<ArgumentException>(() => b.Call("event_viewer", _ => bad));
-        Assert.Throws<InvalidOperationException>(() => new DesktopBridge(new FakeShell(null), tmp.Path).Call("event_viewer", _ => "pc01"));
-    }
-
-    [Fact]
-    public void ComputerManagementGoesThroughTheValidatedCommand()
-    {
-        using var tmp = new CoreTemp();
-        var started = new List<string>();
-        var b = new DesktopBridge(new FakeShell(null), tmp.Path,
-                                  computerManagement: h => started.Add(AdmiralService.ComputerManagementStartInfo(h).ArgumentList[1]));
-        b.Call("computer_management", _ => " pc01.corp.local ");
-        Assert.Equal(["/computer=pc01.corp.local"], started);
-        foreach (var bad in new[] { "", "a b", "pc; calc", "/s", "-x", "pc|1", new string('a', 300) })
-            Assert.Throws<ArgumentException>(() => b.Call("computer_management", _ => bad));
-        Assert.Throws<InvalidOperationException>(() => new DesktopBridge(new FakeShell(null), tmp.Path).Call("computer_management", _ => "pc01"));
-    }
-}
-
-public sealed class DesktopChecksTests
-{
-    [Fact]
-    public void UiProbeResult()
-    {
-        // ExecuteScriptAsync returns the JSON encoding of the returned string
-        static string Wrap(string inner) => System.Text.Json.JsonSerializer.Serialize(inner);
-        Assert.Equal((true, true), DesktopChecks.UiProbeResult(Wrap("""{"title":"ADmiral","toolbar_items":8,"tree_nodes":9,"bridge":true,"error":""}""")));
-        Assert.Equal((false, false), DesktopChecks.UiProbeResult(Wrap("""{"title":"ADmiral","toolbar_items":0,"tree_nodes":0,"bridge":false}""")));
-        Assert.Equal((true, false), DesktopChecks.UiProbeResult(Wrap("""{"title":"ADmiral","toolbar_items":8,"tree_nodes":9,"bridge":true,"error":"LDAP failed"}""")));
-        Assert.Equal((true, false), DesktopChecks.UiProbeResult(Wrap("""{"title":"Other","toolbar_items":8,"tree_nodes":9,"bridge":true,"error":""}""")));
-        Assert.Equal((false, false), DesktopChecks.UiProbeResult("null"));
-        Assert.Equal((false, false), DesktopChecks.UiProbeResult("{broken"));
-        Assert.Contains("pywebview", DesktopChecks.UiProbe);
-    }
-
-    [Fact]
-    public async Task SelfTestHttpChecks()
-    {
-        const string token = "tok";
-        HttpResponseMessage Answer(HttpRequestMessage r)
+        Assert.Equal(["/offerra", "pc01.corp.local"], AdmiralService.RemoteAssistStartInfo(" pc01.corp.local ").ArgumentList);
+        Assert.Equal(["pc01.corp.local"], AdmiralService.EventViewerStartInfo(" pc01.corp.local ").ArgumentList);
+        Assert.Equal("/computer=pc01.corp.local", AdmiralService.ComputerManagementStartInfo(" pc01.corp.local ").ArgumentList[1]);
+        foreach (var bad in new[] { "", "a b", "pc; calc", "pc&calc", "/s", "-x", "pc|1", "$(x)", new string('a', 300) })
         {
-            var good = r.Headers.TryGetValues("X-ADmiral-Token", out var v) && v.Single() == token;
-            var path = r.RequestUri!.AbsolutePath;
-            if (path == "/api/status") return good ? FakeHttp.Json("""{"desktop": true}""") : FakeHttp.Status(HttpStatusCode.Unauthorized);
-            if (path == "/") return FakeHttp.Json("<title>ADmiral</title>");
-            return path.StartsWith("/static/", StringComparison.Ordinal) ? FakeHttp.Json("x") : FakeHttp.Status(HttpStatusCode.NotFound);
+            Assert.Throws<ArgumentException>(() => AdmiralService.RemoteAssistStartInfo(bad));
+            Assert.Throws<ArgumentException>(() => AdmiralService.EventViewerStartInfo(bad));
+            Assert.Throws<ArgumentException>(() => AdmiralService.ComputerManagementStartInfo(bad));
         }
-        using var fake = new FakeHttp(Answer);
-        using var http = fake.Client();
-        var checks = await DesktopChecks.HttpChecksAsync(http, new Uri("http://127.0.0.1:1/"), token);
-        Assert.Equal(["api status", "token enforced", "ui bundled"], checks.Select(c => c.Name));
-        Assert.All(checks, c => Assert.True(c.Ok, c.Name));
-
-        using var open = new FakeHttp(_ => FakeHttp.Json("""{"desktop": true}"""));           // a server without the token check
-        using var http2 = open.Client();
-        var bad = await DesktopChecks.HttpChecksAsync(http2, new Uri("http://127.0.0.1:1/"), token);
-        Assert.False(bad.Single(c => c.Name == "token enforced").Ok);
     }
 }
 

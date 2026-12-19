@@ -107,20 +107,22 @@ internal static class Ui
     /// <summary>The page title: icon, name, faint subtitle, and what belongs on the right.</summary>
     public static Control PageHead(string icon, string title, string sub = "", params Control[] right)
     {
-        var bar = Row(10, right);
-        bar.Margin = new Thickness(10, 0, 0, 0);
+        // in a narrow window the buttons go on in a second line instead of covering the title
+        var bar = new WrapPanel { ItemSpacing = 10, LineSpacing = 6, ItemsAlignment = WrapPanelItemsAlignment.End, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        bar.Children.AddRange(right);
         return new DockPanel
         {
             Margin = new Thickness(0, 4, 0, 8),
             Children =
             {
-                bar.Docked(Dock.Right), Row(8, Icon(icon, 30), Text(title, size: 18)).Docked(Dock.Left),
+                Row(8, Icon(icon, 30), Text(title, size: 18)).Docked(Dock.Left), bar.Docked(Dock.Right),
                 new TextBlock { Text = sub, FontSize = 12, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }.Cls("faint"),
             },
         };
     }
 
-    public static Control Online(Comp c) => Row(6, Dot(c.Online == true ? "Ok" : c.Online == false ? "Bad" : "Faint"), Text(Fmt.YesNo(c.Online)));
+    public static Control Online(Comp c) => Row(6, OnlineDot(c.Online), Text(Fmt.YesNo(c.Online)));
+    public static Control OnlineDot(bool? on) => Dot(on == true ? "Ok" : on == false ? "Bad" : "Faint");
 
     private static Border Dot(string key) =>
         new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(4.5), VerticalAlignment = VerticalAlignment.Center }.Res(Border.BackgroundProperty, key);
@@ -133,12 +135,57 @@ internal static class Ui
             Child = new Border { Width = Math.Max(0, (width - 2) * Math.Clamp(percent, 0, 100) / 100), HorizontalAlignment = HorizontalAlignment.Left }.Res(Border.BackgroundProperty, color),
         }.Res(Border.BorderBrushProperty, "Border");
 
-    public static Border Chip(string text) =>
+    public static Border Chip(string text, string cls = "") =>
         new Border
         {
             Padding = new Thickness(6, 0), Margin = new Thickness(0, 0, 3, 0), CornerRadius = new CornerRadius(2), BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center, Child = Text(text, size: 11.5),
+            VerticalAlignment = VerticalAlignment.Center, Child = Text(text, cls, 11.5),
         }.Res(Border.BackgroundProperty, "Panel2").Res(Border.BorderBrushProperty, "BorderSoft");
+
+    /// <summary>A small framed word in one colour; <paramref name="tinted"/> also its background.</summary>
+    public static Border Tag(string text, string color, bool tinted)
+    {
+        var back = new Border { Opacity = 0.22 };
+        if (tinted) back.Res(Border.BackgroundProperty, color);
+        else back.Res(Border.BackgroundProperty, "Panel2");
+        var label = Text(text, size: 11.5).Res(TextBlock.ForegroundProperty, color);
+        label.Margin = new Thickness(7, 0);
+        return new Border { Child = new Panel { Children = { back, label } }, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left }
+            .Res(Border.BorderBrushProperty, tinted ? color : "Border");
+    }
+
+    /// <summary>A small filled red mark.</summary>
+    public static Border Badge(string text)
+    {
+        var label = Text(text, size: 11);
+        label.Foreground = Brushes.White;
+        return new Border { Child = label, Padding = new Thickness(6, 0), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left }.Res(Border.BackgroundProperty, "Bad");
+    }
+
+    /// <summary>A link: the text in the link colour, underlined under the pointer.</summary>
+    public static TextBlock Link(string text, Action click)
+    {
+        var tb = Text(text, "link").Clickable(click);
+        tb.Background = Brushes.Transparent;
+        return tb;
+    }
+
+    public static CheckBox Check(string text, bool on, Action<bool> changed)
+    {
+        var c = new CheckBox { Content = text, IsChecked = on };
+        c.IsCheckedChanged += (_, _) => changed(c.IsChecked == true);
+        return c;
+    }
+
+    public static TextBlock Heading(string text) => new() { Text = text, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 10, 0, 4), VerticalAlignment = VerticalAlignment.Center };
+
+    public static TextBlock Wrapped(string text, string cls = "") => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }.Cls(cls);
+
+    /// <summary>A multi-line text field.</summary>
+    public static TextBox Area(string text, int rows, string placeholder = "", int max = 0) => new()
+    {
+        Text = text, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, PlaceholderText = placeholder, MaxLength = max, MinHeight = 8 + rows * 18, VerticalContentAlignment = VerticalAlignment.Top,
+    };
 
     public static void OnEnter(this TextBox box, Action action) => box.KeyDown += (_, e) =>
     {
@@ -151,10 +198,16 @@ internal static class Ui
     public static T Clickable<T>(this T c, Action action) where T : Control
     {
         c.Focusable = true;
-        c.Tapped += (_, _) => action();
+        c.Tapped += (_, e) =>
+        {
+            // a button inside has its own click
+            if ((e.Source as Visual)?.FindAncestorOfType<Button>(includeSelf: true) is { } b && c.IsVisualAncestorOf(b)) return;
+            e.Handled = true;
+            action();
+        };
         c.KeyDown += (_, e) =>
         {
-            if (e.Key is not (Key.Enter or Key.Space)) return;
+            if (e.Key is not (Key.Enter or Key.Space) || e.Source != c) return;
             e.Handled = true;
             action();
         };
@@ -169,10 +222,12 @@ internal static class Ui
     }
 }
 
-/// <summary>One column of a <see cref="Table{T}"/>. <paramref name="Cell"/> draws something else than the text.</summary>
-internal sealed record Col<T>(string Header, Func<T, string?> Text, Func<T, Control>? Cell = null, bool Num = false, string Id = "");
+/// <summary>One column of a <see cref="Table{T}"/>. <paramref name="Cell"/> draws something else than the text;
+/// <paramref name="Key"/> sorts by something else than the text; <paramref name="Desc"/>: the first click sorts descending.</summary>
+internal sealed record Col<T>(string Header, Func<T, string?> Text, Func<T, Control>? Cell = null, bool Num = false, string Id = "",
+                              Func<T, IComparable>? Key = null, bool Desc = false);
 
-/// <summary>A grid like the web UI's table.grid: a narrow first column, 25 px rows, and a click on a header sorts - by the
+/// <summary>A grid: a narrow first column, 25 px rows, and a click on a header sorts - by the
 /// shown text (numbers in number order, empty cells last), or as <see cref="SortRequested"/> decides.</summary>
 internal sealed class Table<T> where T : class
 {
@@ -186,6 +241,16 @@ internal sealed class Table<T> where T : class
     /// <summary>Set when the owner sorts (called with the column id); otherwise the table sorts itself.</summary>
     public Action<string>? SortRequested { get; init; }
     public Action<T>? Open { get; init; }
+    /// <summary>A click on a row (not on a button in it).</summary>
+    public Action<T>? Click { get; init; }
+    /// <summary>The user changed the selection.</summary>
+    public Action<IReadOnlyList<T>>? Picked { get; init; }
+    /// <summary>The right-click menu of a row.</summary>
+    public Func<T, IEnumerable<Control>>? Menu { get; init; }
+    /// <summary>The user sorted by a header.</summary>
+    public Action<SortBy>? Sorted { get; init; }
+    public bool Single { init => View.SelectionMode = value ? DataGridSelectionMode.Single : DataGridSelectionMode.Extended; }
+    private bool _filling;
 
     private static string IdOf(Col<T> c) => c.Id.Length > 0 ? c.Id : c.Header;
 
@@ -223,16 +288,38 @@ internal sealed class Table<T> where T : class
             if (SortRequested is not null) SortRequested(IdOf(c));
             else
             {
-                _sort = (IdOf(c), _sort is { } s && s.Id == IdOf(c) ? -s.Dir : 1);
+                _sort = (IdOf(c), _sort is { } s && s.Id == IdOf(c) ? -s.Dir : c.Desc ? -1 : 1);
+                Sorted?.Invoke(new SortBy(_sort.Value.Id, _sort.Value.Dir));
                 ShowSort(_sort);
                 Show(_rows);
             }
         };
+        static T? RowOf(object? source) =>
+            source is Visual v && v.FindAncestorOfType<Button>(includeSelf: true) is null ? v.FindAncestorOfType<DataGridRow>(includeSelf: true)?.DataContext as T : null;
         View.DoubleTapped += (_, e) =>
         {
-            if ((e.Source as Visual)?.FindAncestorOfType<DataGridRow>(includeSelf: true)?.DataContext is T row) Open?.Invoke(row);
+            if (RowOf(e.Source) is { } row) Open?.Invoke(row);
         };
+        View.Tapped += (_, e) =>
+        {
+            if (Click is not null && RowOf(e.Source) is { } row) Click(row);
+        };
+        View.SelectionChanged += (_, _) =>
+        {
+            if (!_filling) Picked?.Invoke(Selection);
+        };
+        View.AddHandler(InputElement.ContextRequestedEvent, (_, e) =>
+        {
+            if (Menu is null || RowOf(e.Source) is not { } row) return;
+            e.Handled = true;
+            if (!View.SelectedItems.Contains(row)) View.SelectedItem = row;
+            var m = new MenuFlyout();
+            foreach (var i in Menu(row)) m.Items.Add(i);
+            m.ShowAt(View, showAtPointer: true);
+        }, RoutingStrategies.Bubble);
     }
+
+    public IReadOnlyList<T> Selection => [.. View.SelectedItems.OfType<T>()];
 
     private object Header(Col<T> c)
     {
@@ -246,11 +333,45 @@ internal sealed class Table<T> where T : class
         foreach (var dc in View.Columns) if (dc.Tag is Col<T> c) dc.Header = Header(c);
     }
 
-    public void Show(IReadOnlyList<T> rows)
+    /// <summary>Show these rows; the selected ones that are still there stay selected, or those <paramref name="selected"/> picks.</summary>
+    public void Show(IReadOnlyList<T> rows, Func<T, bool>? selected = null)
     {
+        var before = Selection.ToHashSet(ReferenceEqualityComparer.Instance);
+        selected ??= before.Contains;
         _rows = rows;
-        if (SortRequested is null && _sort is { } s && _cols.FirstOrDefault(c => IdOf(c) == s.Id) is { } col) rows = SortByText(rows, col.Text, s.Dir);
+        if (SortRequested is null && _sort is { } s && _cols.FirstOrDefault(c => IdOf(c) == s.Id) is { } col)
+            rows = col.Key is { } key ? SortByKey(rows, key, s.Dir) : SortByText(rows, col.Text, s.Dir);
+        Shown = rows;
+        _filling = true;
         View.ItemsSource = rows;
+        if (View.SelectionMode == DataGridSelectionMode.Single) View.SelectedItem = rows.FirstOrDefault(selected);
+        else
+        {
+            View.SelectedItems.Clear();
+            foreach (var r in rows) if (selected(r)) View.SelectedItems.Add(r);
+        }
+        _filling = false;
+    }
+
+    /// <summary>The rows in the order of the screen.</summary>
+    public IReadOnlyList<T> Shown { get; private set; } = [];
+
+    /// <summary>The shown rows as texts; a column that only holds buttons is left out.</summary>
+    public PrintContent Print()
+    {
+        var cols = _cols.Where(c => c.Cell is null || Shown.Any(r => c.Text(r) is { Length: > 0 })).ToList();
+        return new PrintContent([.. cols.Select(c => c.Header)], [.. Shown.Select(r => (IReadOnlyList<string>)[.. cols.Select(c => c.Text(r) ?? "")])]);
+    }
+
+    private static List<T> SortByKey(IReadOnlyList<T> rows, Func<T, IComparable> key, int dir)
+    {
+        var keyed = rows.Select((r, i) => (Row: r, Key: key(r), I: i)).ToList();
+        keyed.Sort((a, b) =>
+        {
+            var r = a.Key is string x && b.Key is string y ? string.Compare(x, y, Culture, System.Globalization.CompareOptions.IgnoreCase) : a.Key.CompareTo(b.Key);
+            return r != 0 ? r * dir : a.I.CompareTo(b.I);
+        });
+        return [.. keyed.Select(k => k.Row)];
     }
 
     internal static List<T> SortByText(IReadOnlyList<T> rows, Func<T, string?> text, int dir)
@@ -274,6 +395,12 @@ internal sealed class Table<T> where T : class
     public void Refresh(string id)
     {
         foreach (var c in _live) if (c.Column.Id == id) c.Draw();
+    }
+
+    /// <summary>Redraw the visible cells of one row whose data changed.</summary>
+    public void Refresh(T row)
+    {
+        foreach (var c in _live.ToList()) if (ReferenceEquals(c.DataContext, row)) c.Draw();
     }
 
     /// <summary>The grid recycles its rows: a cell draws itself again whenever it gets another row.</summary>

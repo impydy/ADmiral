@@ -16,6 +16,8 @@ public sealed class OfflineImportResult
     [JsonPropertyName("imported")] public int Imported { get; set; }
     [JsonPropertyName("unknown")] public List<string> Unknown { get; set; } = [];
     [JsonPropertyName("failed")] public List<string> Failed { get; set; } = [];
+    /// <summary>Files deleted because they were older than <see cref="Inbox.KeepFiles"/>.</summary>
+    [JsonPropertyName("deleted")] public int Deleted { get; set; }
     [JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Error { get; set; }
 }
 
@@ -23,19 +25,52 @@ public sealed class OfflineImportResult
 /// every computer of the domain, so everything in it is untrusted.</summary>
 internal static partial class Inbox
 {
+    /// <summary>How long a file stays in the shared folder: every ADmiral instance that uses the folder has this long to read
+    /// it. Counted from when the file was written (the file server's time stamp).</summary>
+    public static readonly TimeSpan KeepFiles = TimeSpan.FromDays(15);
+
+    /// <summary>Delete the files past <see cref="KeepFiles"/>; returns how many. Another instance may be doing the same: a
+    /// file already gone is fine.</summary>
+    public static int DeleteOld(string folder, IEnumerable<FileInfo> files)
+    {
+        int deleted = 0, refused = 0;
+        var error = "";
+        foreach (var f in files)
+        {
+            try
+            {
+                File.Delete(f.FullName);
+                deleted++;
+            }
+            catch (Exception exc) when (exc is IOException or UnauthorizedAccessException)
+            {
+                refused++;
+                error = exc.Message;
+            }
+        }
+        if (deleted > 0) Log.Logger.LogInformation("Inbox {Folder}: {Count} files older than {Days} days deleted", folder, deleted, (int)KeepFiles.TotalDays);
+        if (refused > 0) Log.Logger.LogWarning("Inbox {Folder}: {Count} old files could not be deleted: {Error}", folder, refused, error);
+        return deleted;
+    }
+
     /// <summary>The regular files directly in <paramref name="folder"/> whose name ends with <paramref name="suffix"/>
     /// (case-insensitive), sorted. Links / junctions (reparse points) and sub-folders are never followed; names with
     /// anything but letters (any script), digits, '_', '-', '.' are skipped (logged), so no name can address another folder.</summary>
-    public static List<string> List(string folder, string suffix)
+    public static List<string> List(string folder, string suffix) =>
+        [.. Files(folder, f => f.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)).Select(f => f.FullName)];
+
+    /// <summary>Like <see cref="List"/>, for the files <paramref name="want"/> accepts. It is asked first, with what the
+    /// directory listing already tells (name, size, times), so the other files cost no request to the server.</summary>
+    public static List<FileInfo> Files(string folder, Func<FileInfo, bool> want)
     {
-        var outList = new List<string>();
+        var outList = new List<FileInfo>();
         foreach (var info in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", new EnumerationOptions
                  {
                      RecurseSubdirectories = false, AttributesToSkip = 0, IgnoreInaccessible = true, ReturnSpecialDirectories = false,
                      MatchCasing = MatchCasing.CaseInsensitive,
                  }))
         {
-            if (info is not FileInfo f || !f.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (info is not FileInfo f || !want(f)) continue;
             if ((f.Attributes & FileAttributes.ReparsePoint) != 0 || f.LinkTarget is not null)
             {
                 Log.Logger.LogWarning("Inbox {Folder}: {Name} is a link; ignored", folder, f.Name);
@@ -46,9 +81,9 @@ internal static partial class Inbox
                 Log.Logger.LogWarning("Inbox {Folder}: unexpected file name {Name}; ignored", folder, Pdq.Cut(f.Name, 80));
                 continue;
             }
-            outList.Add(f.FullName);
+            outList.Add(f);
         }
-        outList.Sort(StringComparer.Ordinal);
+        outList.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
         return outList;
     }
 
@@ -152,8 +187,9 @@ internal static partial class Inbox
 /// <summary>File-based inventory for computers that cannot reach the machine running ADmiral (ported from
 /// admiral/offline.py). <c>ADmiral-Collect.ps1</c> (rendered here from <see cref="Collector.CombinedScript"/>, so it can
 /// never drift from the collector) runs on such a computer and writes <c>&lt;COMPUTER&gt;.admiral.json</c> into a shared
-/// folder; each file that belongs to a known computer is imported like a normal collection and deleted. The file is data
-/// only: nothing in it is ever executed.</summary>
+/// folder; each file that belongs to a known computer is imported like a normal collection. Several ADmiral instances can
+/// use the folder: each imports every version of a file once, and the files are deleted after <see cref="Inbox.KeepFiles"/>.
+/// The file is data only: nothing in it is ever executed.</summary>
 public static class Offline
 {
     public const string Suffix = ".admiral.json";
@@ -176,7 +212,8 @@ public static class Offline
   script writes user-owned files, which ADmiral refuses unless offline_allow_users is on (any user
   could then report for any computer).
   It runs the same read-only queries as ADmiral itself, writes <COMPUTERNAME>.admiral.json into
-  -OutputPath and does nothing else. ADmiral imports the file from that folder and deletes it.
+  -OutputPath and does nothing else. Every ADmiral that uses the folder imports the file once; a file
+  older than 15 days is deleted.
 
   Security:
   - Keep THIS SCRIPT where only administrators can change it (the GPO folder in SYSVOL), never in
@@ -261,7 +298,10 @@ try {
     /// delivery under the old fixed .tmp name) and are deleted.</summary>
     public static readonly TimeSpan StaleTempAge = TimeSpan.FromHours(1);
 
-    /// <summary>Delete a refused file and fail with <paramref name="why"/> (the caller reports it).</summary>
+    /// <summary>A file that will never be importable: reported once, not read again (it ages out of the folder).</summary>
+    private sealed class RefusedException(string why) : FormatException(why);
+
+    /// <summary>Delete a file planted under another computer's name and fail with <paramref name="why"/> (the caller reports it).</summary>
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void Drop(string path, string why)
     {
@@ -286,7 +326,7 @@ try {
     }
 
     /// <summary>When the computer's current inventory was taken: for an earlier file its own collected_at, otherwise
-    /// the time ADmiral stored it (a WinRM / PDQ collection, or a peer's). Null when it has none.</summary>
+    /// the time ADmiral stored it (a WinRM / PDQ collection). Null when it has none.</summary>
     internal static DateTimeOffset? LastCollected(IReadOnlyDictionary<string, object?>? computer)
     {
         if (computer is null) return null;
@@ -329,17 +369,34 @@ try {
         return (env, rec);
     }
 
-    /// <summary>Import (and delete) every file in the configured folder that belongs to a known computer. A file of an
-    /// unknown computer stays (it may be added later); a broken or untrusted one stays and is reported.</summary>
+    /// <summary>Import every file of the configured folder that this ADmiral has not read yet and that belongs to a known
+    /// computer. The files stay for the other instances until they are older than <see cref="Inbox.KeepFiles"/>; only a file
+    /// planted under another computer's name is deleted at once. A file of an unknown computer is looked at again when that
+    /// computer appears, and a computer's new delivery (which replaces its file) is a new file.</summary>
     public static OfflineImportResult ImportInbox(Store store, Settings settings, IFileSecurity? security = null)
     {
         var inbox = (settings.FileCollect.Inbox ?? "").Trim();
         var outp = new OfflineImportResult { Configured = inbox.Length > 0 };
         if (!outp.Configured) return outp;
-        List<string> files;
+        var seen = store.OfflineFiles();
+        var index = Inbox.ComputerIndex(store, settings.StaleDays);
+        var now = DateTime.UtcNow;
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        // the script writes <COMPUTERNAME>.admiral.json: the name says whose file it is, the owner proves it
+        static string Host(string name) => name[..^Suffix.Length];
+        static string Stamp(FileInfo f) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{f.LastWriteTimeUtc.Ticks}/{f.Length}");
+        bool Unread(FileInfo f) => !seen.TryGetValue(f.Name.ToLowerInvariant(), out var was) || was.Stamp != Stamp(f)
+                                   || (was.Waiting && index.ContainsKey(Host(f.Name).ToLowerInvariant()));
+        bool Old(FileInfo f) => now - f.LastWriteTimeUtc >= Inbox.KeepFiles;
+        List<FileInfo> files;
         try
         {
-            files = Inbox.List(inbox, Suffix);
+            files = Inbox.Files(inbox, f =>
+            {
+                if (!f.Name.EndsWith(Suffix, StringComparison.OrdinalIgnoreCase)) return false;
+                present.Add(f.Name.ToLowerInvariant());
+                return Unread(f) || Old(f);
+            });
         }
         catch (Exception exc) when (exc is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
         {
@@ -347,7 +404,8 @@ try {
             outp.Error = $"{exc.GetType().Name}: {exc.Message}";
             return outp;
         }
-        outp.Found = files.Count;
+        var unread = files.Where(Unread).ToList();
+        outp.Found = unread.Count;
         var sec = security ?? WinSec.Default;
         if (files.Count > 0 && Inbox.FolderProblem(inbox, sec) is { } bad)
         {
@@ -356,77 +414,95 @@ try {
             return outp;
         }
         Inbox.CleanStaleTemp(inbox, Suffix, StaleTempAge);
-        var index = Inbox.ComputerIndex(store, settings.StaleDays);
         var sids = Inbox.SidIndex(store);
-        var latest = DateTimeOffset.UtcNow.Add(MaxFutureSkew);
-        var allowUsers = settings.FileCollect.OfflineAllowUsers;
-        foreach (var path in files)
+        var retry = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in unread)
         {
-            var name = Path.GetFileName(path);
-            // the script writes <COMPUTERNAME>.admiral.json: the name says whose file it is, the owner proves it
-            var nameHost = name[..^Suffix.Length];
+            var (path, name, key, stamp) = (file.FullName, file.Name, file.Name.ToLowerInvariant(), Stamp(file));
             try
             {
-                var guid = index.GetValueOrDefault(nameHost.ToLowerInvariant());
-                var sid = guid is null ? null : sids.GetValueOrDefault(guid);
-                // only the computer account the file names may have written it (by SID once AD reported it); a
-                // user-owned file only with [filecollect] offline_allow_users
-                var why = WinSec.CheckFileOwner(path, nameHost, allowUsers: false, sec, sid);
-                if (why is not null && allowUsers && WinSec.CheckFileOwner(path, nameHost, allowUsers: true, sec, sid) is null)
+                if (ImportFile(store, settings, sec, path, Host(name), index, sids, () => store.MarkOfflineFile(key, stamp)) is { } result)
                 {
-                    Log.Logger.LogWarning("Offline file {Name}: accepted although it is owned by a user account, not by {Host} "
-                                          + "(offline_allow_users is on): {Why}", name, nameHost, why);
-                    why = null;
-                }
-                if (why is not null)
-                {
-                    // someone else's file under this computer's name: removed, or the real computer could never deliver
-                    // (it may not overwrite a file it does not own); an unreadable owner proves nothing, so it stays
-                    if (!string.IsNullOrEmpty(sec.Owner(path).Sid)) Drop(path, $"not trusted: {why}");
-                    throw new FormatException($"not trusted: {why}");
-                }
-                JsonObject env, rec;
-                try
-                {
-                    (env, rec) = ParseFile(Inbox.ReadCapped(path, MaxBytes));
-                }
-                catch (Exception exc) when (exc is FormatException or InvalidDataException)
-                {
-                    // the script writes a temporary file and renames it: a broken file is never one still being written
-                    Drop(path, exc.Message);
-                    throw;
-                }
-                var host = Str(env["host"])!.Trim();
-                if (!string.Equals(host, nameHost, StringComparison.OrdinalIgnoreCase))
-                    Drop(path, $"not trusted: the file of {nameHost} says it comes from {Pdq.Cut(host, 80)}");
-                var fqdn = (Str(env["fqdn"]) ?? "").Trim();
-                if (fqdn.Length > 0 && !string.Equals(fqdn.Split('.')[0], host.Split('.')[0], StringComparison.OrdinalIgnoreCase))
-                    Drop(path, $"not trusted: fqdn {Pdq.Cut(fqdn, 80)} does not belong to {host}");
-                if (!TryTime(rec["file_collected_at"], out var at)) Drop(path, "missing or bad collected_at");
-                if (at > latest) throw new FormatException($"collected_at {at:o} is in the future");
-                if (guid is null)
-                {
-                    outp.Unknown.Add(name);
-                    Log.Logger.LogWarning("Offline file {Name}: no computer named {Host} in the list; left in place", name, host);
+                    if (result) outp.Imported++;
                     continue;
                 }
-                // an old file (a copy kept and put back, a clock set back, or simply older than the last WinRM / PDQ
-                // collection) must not replace newer data
-                if (LastCollected(store.Computer(guid, settings.StaleDays)) is { } last && at <= last)
-                    Drop(path, $"not newer than the inventory already stored ({last:o})");
-                store.RecordInventory(guid, rec);
-                File.Delete(path);
-                outp.Imported++;
+                store.MarkOfflineFile(key, stamp, waiting: true);
+                outp.Unknown.Add(name);
+                Log.Logger.LogWarning("Offline file {Name}: no computer of this name in the list; it waits in the folder", name);
             }
-            catch (Exception exc) when (exc is not OutOfMemoryException)   // one bad file must not stop the others
+            catch (FileNotFoundException) { }                                  // another instance has just deleted it
+            catch (Exception exc) when (exc is not OutOfMemoryException)       // one bad file must not stop the others
             {
+                if (exc is RefusedException) store.MarkOfflineFile(key, stamp);
+                else if (exc is not FormatException) retry.Add(path);          // could not be read now: kept, however old
                 outp.Failed.Add($"{name}: {exc.Message}");
                 Log.Logger.LogWarning(exc, "Offline file {Name} could not be imported: {Error}", name, exc.Message);
             }
         }
+        store.ForgetOfflineFiles(present, DateTimeOffset.UtcNow - Inbox.KeepFiles);
+        outp.Deleted = Inbox.DeleteOld(inbox, files.Where(f => Old(f) && !retry.Contains(f.FullName)));
         if (outp.Imported > 0 || outp.Failed.Count > 0 || outp.Unknown.Count > 0)
             store.Log("offline", I18n.T("log.offline", ("imported", outp.Imported), ("found", outp.Found),
                                         ("unknown", outp.Unknown.Count), ("failed", outp.Failed.Count)));
         return outp;
+    }
+
+    /// <summary>Check and import one file; <paramref name="done"/> marks it as read in the same transaction as the inventory.
+    /// True: imported; false: this very delivery is stored already; null: its computer is not in the list. Anything wrong throws.</summary>
+    private static bool? ImportFile(Store store, Settings settings, IFileSecurity sec, string path, string nameHost,
+                                    Dictionary<string, string> index, Dictionary<string, string> sids, Action done)
+    {
+        var guid = index.GetValueOrDefault(nameHost.ToLowerInvariant());
+        var sid = guid is null ? null : sids.GetValueOrDefault(guid);
+        // only the computer account the file names may have written it (by SID once AD reported it); a user-owned file only
+        // with [filecollect] offline_allow_users
+        var why = WinSec.CheckFileOwner(path, nameHost, allowUsers: false, sec, sid);
+        if (why is not null && settings.FileCollect.OfflineAllowUsers && WinSec.CheckFileOwner(path, nameHost, allowUsers: true, sec, sid) is null)
+        {
+            Log.Logger.LogWarning("Offline file {Name}: accepted although it is owned by a user account, not by {Host} "
+                                  + "(offline_allow_users is on): {Why}", Path.GetFileName(path), nameHost, why);
+            why = null;
+        }
+        if (why is not null)
+        {
+            // someone else's file under this computer's name: removed, or the real computer could never deliver (it may
+            // not overwrite a file it does not own); an unreadable owner proves nothing, so it stays
+            if (!string.IsNullOrEmpty(sec.Owner(path).Sid)) Drop(path, $"not trusted: {why}");
+            throw new FormatException($"not trusted: {why}");
+        }
+        JsonObject env, rec;
+        try
+        {
+            (env, rec) = ParseFile(Inbox.ReadCapped(path, MaxBytes));
+        }
+        catch (Exception exc) when (exc is FormatException or InvalidDataException)
+        {
+            // the script writes a temporary file and renames it: a broken file is never one still being written, and the
+            // computer that owns it can replace it
+            throw new RefusedException(exc.Message);
+        }
+        var host = Str(env["host"])!.Trim();
+        if (!string.Equals(host, nameHost, StringComparison.OrdinalIgnoreCase))
+            throw new RefusedException($"not trusted: the file of {nameHost} says it comes from {Pdq.Cut(host, 80)}");
+        var fqdn = (Str(env["fqdn"]) ?? "").Trim();
+        if (fqdn.Length > 0 && !string.Equals(fqdn.Split('.')[0], host.Split('.')[0], StringComparison.OrdinalIgnoreCase))
+            throw new RefusedException($"not trusted: fqdn {Pdq.Cut(fqdn, 80)} does not belong to {host}");
+        if (!TryTime(rec["file_collected_at"], out var at)) throw new RefusedException("missing or bad collected_at");
+        if (at > DateTimeOffset.UtcNow.Add(MaxFutureSkew)) throw new FormatException($"collected_at {at:o} is in the future");
+        if (guid is null) return null;
+        // an old file (a copy kept and put back, a clock set back, or simply older than the last WinRM / PDQ collection)
+        // must not replace newer data
+        if (LastCollected(store.Computer(guid, settings.StaleDays)) is { } last && at <= last)
+        {
+            if (at < last) throw new RefusedException($"not newer than the inventory already stored ({last:o})");
+            done();
+            return false;
+        }
+        return store.InTransaction<bool?>(() =>
+        {
+            store.RecordInventory(guid, rec);
+            done();
+            return true;
+        });
     }
 }

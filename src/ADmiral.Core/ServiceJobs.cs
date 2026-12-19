@@ -1,13 +1,12 @@
 namespace ADmiral.Core;
 
-/// <summary>The background jobs a user interface can start (the web API's <c>POST /api/jobs/{kind}</c> and the Avalonia
-/// window), with the checks that belong to starting them.</summary>
+/// <summary>The background jobs a user interface can start (the window's buttons), with the checks that belong to starting them.</summary>
 public static class ServiceJobs
 {
-    public static readonly IReadOnlyList<string> Kinds = ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "scan", "collect", "full"];
+    public static readonly IReadOnlyList<string> Kinds = ["ad-sync", "ad-users", "updates", "vulns", "choco", "scan", "collect", "full"];
 
     private static readonly string[] NonScanKinds =
-        ["ad-sync", "ad-users", "sync", "updates", "vulns", "choco", "deploy", "wuinstall", "message", "power"];
+        ["ad-sync", "ad-users", "updates", "vulns", "choco", "deploy", "wuinstall", "message", "power"];
 
     public static JobInfo Start(AdmiralService a, string kind, long? fleetId = null, IReadOnlyList<string>? ids = null,
                                 string? baseDn = null, string? packageId = null)
@@ -20,7 +19,6 @@ public static class ServiceJobs
         Func<Progress, object?> fn = kind switch
         {
             "ad-sync" => p => a.SyncAd(p, baseDn),
-            "sync" => p => a.Sync.Run(p),
             "ad-users" => p => a.SyncAdUsers(p, baseDn),
             "vulns" => p => a.RefreshVulns(p),
             "choco" => p => a.ChocoCheck(p, packageId),

@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ADmiral.Core\ADmiral.Core.csproj" />
-    <ProjectReference Include="..\ADmiral.Web\ADmiral.Web.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

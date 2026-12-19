@@ -145,6 +145,33 @@ public static class Demo
 
     private static int Mod(BigInteger h, int m) => (int)(h % m);
 
+    // ------------------------------------------------------------------ activity
+    /// <summary>Thirty days of made-up checks before today: servers and kiosks always on, the others in office hours, a few at night.</summary>
+    public static IEnumerable<ActivityDay> Activity(IReadOnlyList<Dictionary<string, object?>> computers, DateTimeOffset now)
+    {
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        foreach (var c in computers)
+        {
+            var name = (string)c["name"]!;
+            var always = !(name.StartsWith("LT", StringComparison.Ordinal) || name.StartsWith("DT", StringComparison.Ordinal) || name.StartsWith("LAB", StringComparison.Ordinal));
+            var rng = new DemoRng(Mod(Sha1Int(name), int.MaxValue));
+            var night = rng.Next() < 0.12;                                    // left on by its user
+            for (var back = 30; back > 0; back--)
+            {
+                var day = today.AddDays(-back);
+                int from = rng.Int(6, 9), to = rng.Int(15, 18), online = 0;
+                var away = rng.Next() < 0.15;
+                for (var h = 0; h < 24; h++)
+                {
+                    var local = new DateTimeOffset(day.ToDateTime(new TimeOnly(h, 0)), TimeSpan.Zero).ToOffset(now.Offset);
+                    var weekend = local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+                    if (always || night || (!away && !weekend && local.Hour >= from && local.Hour < to)) online |= 1 << h;
+                }
+                yield return new ActivityDay((string)c["guid"]!, day, (1 << 24) - 1, online);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ probe
     /// <summary>Deterministic fake reachability probe (~14 % offline; servers have RDP + WinRM).</summary>
     public static ProbeResult Probe(string host, IReadOnlyList<int> ports, double timeout = 1.0)

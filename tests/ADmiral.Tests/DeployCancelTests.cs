@@ -325,41 +325,4 @@ public sealed class DeployCancelTests : IDisposable
         var ex = Assert.ThrowsAny<ArgumentException>(() => App.RetryDeployment(dep));
         Assert.Equal(I18n.T("err.chain_changed"), ex.Message);
     }
-
-    // ------------------------------------------------------------------ the API
-    [Fact]
-    public void CancelRouteChecksTheTokenTheCsrfHeaderAndTheBody()
-    {
-        using var w = new WebFixture();
-        var app = w.App;
-        app.Settings.Packages.Folder = w.Fx.Temp.File("pk");
-        using (var up = app.UploadPackage("Acme.Tool", "AcmeSetup.exe", "1.2.3", "Acme Tool"))
-        {
-            up.Write(Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("installer", 500))));
-            up.Commit();
-        }
-        app.DeployParallelism = 1;
-        app.DemoDelayScale = 1;
-        var names = app.Computers().Take(3).Select(c => (string)c["name"]!).ToList();
-        var r = app.StartDeployment("Acme.Tool", app.Library().Get("Acme.Tool")!.Files[0].Path, "/S", names);
-        var dep = (long)r["id"]!;
-        var sw = Stopwatch.StartNew();
-        while (Targets(app.Store, dep).All(t => Store.WaitingSteps.Contains((string)t["step"]!)) && sw.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(10);
-        var path = $"/api/deployments/{dep}/cancel";
-        // no token / no CSRF header: refused, nothing cancelled
-        var noCsrf = new HttpRequestMessage(HttpMethod.Post, path) { Content = WebFixture.JsonContent(new { }) };
-        noCsrf.Headers.Add("X-ADmiral-Token", WebFixture.Token);
-        Assert.Equal(403, w.Raw.Send(noCsrf).Code());
-        Assert.InRange(w.Raw.Send(new HttpRequestMessage(HttpMethod.Post, path) { Content = WebFixture.JsonContent(new { }) }).Code(), 401, 403);
-        Assert.DoesNotContain(Targets(app.Store, dep), t => (string?)t["outcome"] == "cancelled");
-        Assert.Equal(422, w.Post(path, new { guids = new object[] { 1 } }).Code());
-        Assert.Equal(400, w.Post(path, new { guids = Array.Empty<string>() }).Code());        // an empty list cancels nothing
-        Assert.Equal(404, w.Post("/api/deployments/9999/cancel", new { }).Code());
-        using var ok = w.Post(path, new { });
-        Assert.Equal(200, ok.Code());
-        var body = WebFixture.Json(ok);
-        Assert.True((int)body["cancelled"]! >= 1);
-        w.Fx.WaitJob(((JobInfo)r["job"]!).Id);
-        Assert.Equal(400, w.Post(path, new { }).Code());                                     // finished
-    }
 }

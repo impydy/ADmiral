@@ -17,6 +17,7 @@ namespace ADmiral.Ui;
 internal sealed record Layer(Panel View, Action Close)
 {
     public Control Box => View.Children[0];
+    public DetailWindow? Window { get; init; }
 }
 
 // Dialogs and the actions on the selected computers.
@@ -26,7 +27,7 @@ internal sealed partial class MainWindow
     private readonly List<Layer> _layerStack = [];
     private ComputerWindow? _computer;
 
-    private Layer Push(Control box, Action? onClose, double dim, VerticalAlignment align)
+    private Layer Push(Control box, Action? onClose, double dim, VerticalAlignment align, DetailWindow? window = null)
     {
         box.VerticalAlignment = align;
         box.HorizontalAlignment = HorizontalAlignment.Center;
@@ -38,7 +39,7 @@ internal sealed partial class MainWindow
             if (!_layerStack.Remove(layer!)) return;
             _layers.Children.Remove(view);
             onClose?.Invoke();
-        });
+        }) { Window = window };
         _layers.Children.Add(view);
         _layerStack.Add(layer);
         return layer;
@@ -98,14 +99,14 @@ internal sealed partial class MainWindow
         box.Child = new Panel { Children = { content, grip } };
     }
 
-    private static void FocusSoon(Control c) => Dispatcher.UIThread.Post(() => c.Focus(), DispatcherPriority.Loaded);
+    public static void FocusSoon(Control c) => Dispatcher.UIThread.Post(() => c.Focus(), DispatcherPriority.Loaded);
 
     /// <summary>OK / Cancel. <paramref name="safe"/>: a risky choice - Cancel has the focus, so Enter means Cancel.</summary>
-    public Task<bool> Confirm(string text, bool safe = false, string title = "ADmiral", string? yesText = null)
+    public Task<bool> Confirm(string text, bool safe = false, string title = "ADmiral", string? yesText = null, string? noText = null)
     {
         var done = new TaskCompletionSource<bool>();
         Layer? layer = null;
-        var no = Ui.Btn(T("d.cancel"), () => layer!.Close());
+        var no = Ui.Btn(noText ?? T("d.cancel"), () => layer!.Close());
         var yes = Ui.Btn(yesText ?? T("d.ok"), () =>
         {
             done.TrySetResult(true);
@@ -135,13 +136,19 @@ internal sealed partial class MainWindow
     {
         var list = (_list.Exists(c => c.Guid == guid) ? _list : State.Computers).Select(c => c.Guid).ToList();
         var win = _computer = new ComputerWindow(this, list, guid);
-        win.Root.Width = Math.Min(1180, Bounds.Width - 40);
-        win.Root.Height = Math.Min(860, Bounds.Height - 40);
-        win.Layer = Push(win.Root, () =>
+        OpenWindow(win, () =>
         {
             if (_computer == win) _computer = null;
             _grid?.View.Focus();
-        }, 0.28, VerticalAlignment.Center);
+        });
+    }
+
+    /// <summary>Show a detail window above everything open now; closing it returns there.</summary>
+    private void OpenWindow(DetailWindow win, Action? onClose = null)
+    {
+        win.Root.Width = Math.Min(1180, Bounds.Width - 40);
+        win.Root.Height = Math.Min(860, Bounds.Height - 40);
+        win.Layer = Push(win.Root, onClose, 0.28, VerticalAlignment.Center, win);
         _ = win.LoadAsync();
     }
 
@@ -331,7 +338,7 @@ internal sealed partial class MainWindow
 
     // ------------------------------------------------------------------ AD import
     /// <summary>Read-only: pick the OU the import starts from (only LDAP searches are issued).</summary>
-    private async Task AdBrowserDialog()
+    private async Task AdBrowserDialog(bool users = false)
     {
         JsonObject? first = null;
         await Guard(async () => first = J.Obj(await Task.Run(() => Service.AdOus())));
@@ -383,13 +390,13 @@ internal sealed partial class MainWindow
         var box = Ui.Boxed(tree);
         box.Height = 340;
         Layer? layer = null;
-        layer = Dialog(T("ad.title"), Ui.Col(8, Ui.Callout(T("ad.hint")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
+        layer = Dialog(T(users ? "ad.title_users" : "ad.title"), Ui.Col(8, Ui.Callout(T(users ? "ad.hint_users" : "ad.hint")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
         [
             Ui.Btn(T("d.cancel"), () => layer!.Close()),
             Ui.Btn(T("ad.import"), () =>
             {
                 layer!.Close();
-                _ = StartJob("ad-sync", baseDn: chosen == root ? null : chosen);
+                _ = StartJob(users ? "ad-users" : "ad-sync", baseDn: chosen == root ? null : chosen);
             }, primary: true),
         ]);
     }
@@ -451,7 +458,7 @@ internal sealed partial class MainWindow
         ]);
     }
 
-    /// <summary>Only ADmiral's own https links (the allow-list of the WebView2 window) reach the browser.</summary>
+    /// <summary>Only ADmiral's own https links (DesktopLogic.OpenUrlHosts) reach the browser.</summary>
     public void OpenUrl(string url) => _ = Guard(async () =>
     {
         if (!DesktopLogic.IsAllowedExternalUrl(url, out var safe)) throw new ArgumentException("this link is not allowed");

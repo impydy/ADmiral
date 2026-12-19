@@ -255,6 +255,35 @@ public static class Db
             checked  TEXT NOT NULL
         );
         """,
+        // 18: the login-tracking files this ADmiral has read. The files stay in the shared folder for the other ADmiral
+        // instances, so each one remembers for itself what it has processed
+        """
+        CREATE TABLE IF NOT EXISTS login_file (
+            name     TEXT PRIMARY KEY,       -- file name without extension, lower case
+            computer TEXT,                   -- waiting for this computer (lower case; it is not in the list yet); null: done
+            seen_at  TEXT NOT NULL
+        );
+        """,
+        // 19: the same for the inventory files of the offline inbox. A computer replaces its own file (same name) with every
+        // delivery, so the version (write time and size) read last is kept too
+        """
+        CREATE TABLE IF NOT EXISTS offline_file (
+            name    TEXT PRIMARY KEY,        -- file name, lower case
+            stamp   TEXT NOT NULL,           -- the version read: write time (ticks) / size
+            waiting INTEGER NOT NULL,        -- 1: its computer is not in the list yet
+            seen_at TEXT NOT NULL
+        );
+        """,
+        // 20: when the computers were on (activity heat map): one row per computer and UTC day, bit n = hour n
+        """
+        CREATE TABLE IF NOT EXISTS computer_activity (
+            guid    TEXT NOT NULL REFERENCES computers(guid) ON DELETE CASCADE,
+            day     TEXT NOT NULL,           -- yyyy-MM-dd (UTC)
+            checked INTEGER NOT NULL,        -- hours with a reachability check
+            online  INTEGER NOT NULL,        -- hours in which the computer answered
+            PRIMARY KEY (guid, day)
+        ) WITHOUT ROWID;
+        """,
     ];
 
     /// <summary>The computer fields that come from Active Directory (replaced by every AD sync).</summary>
@@ -688,15 +717,45 @@ public sealed class Store : IDisposable
         static int IndexOf(string f) => ((List<string>)[.. Db.AdFields]).IndexOf(f);
     }
 
-    public void RecordScan(string guid, string? ip, IEnumerable<int> openPorts)
+    /// <param name="at">the hour of the activity history it counts for (a long scan belongs to the hour it started in)</param>
+    public void RecordScan(string guid, string? ip, IEnumerable<int> openPorts, DateTimeOffset? at = null)
     {
         var ports = openPorts.Order().ToList();
         var online = ports.Count > 0 ? 1L : 0L;
-        InTx(() => Execute(
-            "UPDATE computers SET ip = COALESCE(?, ip), online = ?, open_ports = ?, scanned_at = ?, "
-            + "scan_status = CASE WHEN ? = 0 THEN 'offline' WHEN scan_status = 'offline' THEN NULL ELSE scan_status END "
-            + "WHERE guid = ?", ip, online, Db.ToJson(ports), Db.UtcNow(), online, guid));
+        var hour = (at ?? DateTimeOffset.UtcNow).UtcDateTime;
+        InTx(() =>
+        {
+            Execute("UPDATE computers SET ip = COALESCE(?, ip), online = ?, open_ports = ?, scanned_at = ?, "
+                    + "scan_status = CASE WHEN ? = 0 THEN 'offline' WHEN scan_status = 'offline' THEN NULL ELSE scan_status END "
+                    + "WHERE guid = ?", ip, online, Db.ToJson(ports), Db.UtcNow(), online, guid);
+            SaveActivity(new ActivityDay(guid, DateOnly.FromDateTime(hour), 1 << hour.Hour, (int)online << hour.Hour));
+        });
     }
+
+    // ------------------------------------------------------------------ activity (when the computers are on)
+    private static string DayText(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    // through computers: one removed while the scan was running has no history any more
+    private void SaveActivity(ActivityDay d) =>
+        Execute("INSERT INTO computer_activity (guid, day, checked, online) SELECT guid, ?, ?, ? FROM computers WHERE guid = ? "
+                + "ON CONFLICT(guid, day) DO UPDATE SET checked = checked | excluded.checked, online = online | excluded.online",
+                DayText(d.Day), d.Checked, d.Online, d.Guid);
+
+    /// <summary>Add hours to the activity history.</summary>
+    public void AddActivity(IEnumerable<ActivityDay> days) => InTx(() =>
+    {
+        foreach (var d in days) SaveActivity(d);
+    });
+
+    public List<ActivityDay> Activity(DateOnly from) =>
+        [.. Query("SELECT guid, day, checked, online FROM computer_activity WHERE day >= ?", DayText(from)).Select(r => new ActivityDay(
+            (string)r["guid"]!, DateOnly.ParseExact((string)r["day"]!, "yyyy-MM-dd", CultureInfo.InvariantCulture), (int)(long)r["checked"]!, (int)(long)r["online"]!))];
+
+    public bool HasActivity => Scalar("SELECT 1 FROM computer_activity LIMIT 1") is not null;
+
+    /// <summary>Drop the activity older than <see cref="ActivityData.RetentionDays"/>.</summary>
+    public int PruneActivity() => InTx(() => Execute("DELETE FROM computer_activity WHERE day < ?",
+        DayText(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-ActivityData.RetentionDays))));
 
     /// <summary>How long logon events are kept (days; logins.retention_days). Older ones are dropped when a computer's
     /// history is written, and by <see cref="PruneLogons"/>.</summary>
@@ -834,6 +893,43 @@ public sealed class Store : IDisposable
     {
         Bump();
         MergeLogons(guid, events.ToList());
+    });
+
+    /// <summary>The login-tracking files already read: name -> null, or the computer (not in the list yet) it waits for.</summary>
+    public Dictionary<string, string?> LoginFiles() =>
+        Query("SELECT name, computer FROM login_file").ToDictionary(r => (string)r["name"]!, r => r["computer"] as string, StringComparer.Ordinal);
+
+    /// <summary>Store the logon events of a pass and remember its files, in one transaction: a file counts as read exactly
+    /// when its event is in the history. Files gone from the folder (not in <paramref name="present"/>) are forgotten once
+    /// they were seen before <paramref name="forgetBefore"/>.</summary>
+    public void RecordLoginFiles(IReadOnlyDictionary<string, List<JsonNode?>> events, IReadOnlyDictionary<string, string?> files,
+                                 IReadOnlySet<string> present, DateTimeOffset forgetBefore) => InTx(() =>
+    {
+        foreach (var (guid, list) in events) AddLogons(guid, list);
+        var now = Db.UtcNow();
+        foreach (var (name, computer) in files)
+            Execute("INSERT INTO login_file (name, computer, seen_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET computer = excluded.computer",
+                    name, computer, now);
+        foreach (var r in Query("SELECT name FROM login_file WHERE seen_at < ?", Db.FormatUtc(forgetBefore)))
+            if (r["name"] is string n && !present.Contains(n)) Execute("DELETE FROM login_file WHERE name = ?", n);
+    });
+
+    /// <summary>The inventory files already read: name -> the version read, and whether it waits for its computer.</summary>
+    public Dictionary<string, (string Stamp, bool Waiting)> OfflineFiles() =>
+        Query("SELECT name, stamp, waiting FROM offline_file")
+            .ToDictionary(r => (string)r["name"]!, r => ((string)r["stamp"]!, (long)r["waiting"]! != 0), StringComparer.Ordinal);
+
+    public void MarkOfflineFile(string name, string stamp, bool waiting = false) => InTx(() =>
+    {
+        Execute("INSERT INTO offline_file (name, stamp, waiting, seen_at) VALUES (?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
+                + "stamp = excluded.stamp, waiting = excluded.waiting, seen_at = excluded.seen_at", name, stamp, waiting ? 1 : 0, Db.UtcNow());
+    });
+
+    /// <summary>Forget the files seen before <paramref name="before"/> that are gone from the folder.</summary>
+    public void ForgetOfflineFiles(IReadOnlySet<string> present, DateTimeOffset before) => InTx(() =>
+    {
+        foreach (var r in Query("SELECT name FROM offline_file WHERE seen_at < ?", Db.FormatUtc(before)))
+            if (r["name"] is string n && !present.Contains(n)) Execute("DELETE FROM offline_file WHERE name = ?", n);
     });
 
     /// <summary>Store a successful collection (scalars + list rows), or a failed attempt (<paramref name="inventory"/>

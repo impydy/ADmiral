@@ -7,8 +7,8 @@ using Avalonia;
 
 namespace ADmiral.Desktop;
 
-// The Avalonia window. Same command line as ADmiral.exe (src/ADmiral.Desktop/Program.cs); a Debug build also knows
-// --demo (the fake contoso.local domain, for development). --software: draw without the graphics card (a blank window on
+// ADmiral.exe: the window and, started with --retry-service, the Windows service host. The arguments are in
+// DesktopLogic.ParseArgs; a Debug build also knows --demo (the fake contoso.local domain, for development). --software: draw without the graphics card (a blank window on
 // a virtual machine, over Remote Desktop or with a faulty driver).
 internal static class Program
 {
@@ -34,7 +34,7 @@ internal static class Program
         }
         if (OperatingSystem.IsWindows())
         {
-            // inside the service itself the default stays "no service manager" (see ADmiral.Desktop)
+            // inside the service itself the default stays "no service manager"
             if (args.RetryService) return RetryServiceHost.Run(args);
             Retry.DefaultControl = new WindowsRetryService();
             if (!args.SelfTest)
