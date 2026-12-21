@@ -282,6 +282,7 @@ internal sealed partial class MainWindow
                 targets.View.Columns[^1].MaxWidth = double.PositiveInfinity;
                 liveTargets.Clear();
                 headText = "";
+                head = new ContentControl();                // the old head still sits in the previous detail panel: a control can have only one parent
                 detail.Content = Page(head, targets.View);
             }
             shown = d;
