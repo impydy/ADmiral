@@ -489,6 +489,41 @@ public sealed class ChainTests : IDisposable
     }
 
     [Fact]
+    public void ShutdownOnlyIfWokenSkipsAComputerThatWasAlreadyOn()
+    {
+        Assert.True(Chain.ValidateSteps(Entry(), [new PackageStep { Type = "shutdown", OnlyIfWoken = true }])[0].OnlyIfWoken);
+        Assert.Null(Chain.ValidateSteps(Entry(), [new PackageStep { Type = "reboot", OnlyIfWoken = true }])[0].OnlyIfWoken);   // shutdown only
+        App.FullScan();
+        App.LocalNames = [];
+        App.Settings.Packages.Folder = _f.Temp.File("pk4");
+        App.PackageCreate("Acme.Night", "Night");
+        App.PackageSetSteps("Acme.Night", [new PackageStep { Type = "wol", Seconds = 30 }, new PackageStep { Type = "shutdown", OnlyIfWoken = true }]);
+        var c = App.Computers().First(x => x["online"] is true && (x["inventory"] as JsonObject)?["mac_address"] is not null);
+        var name = (string)c["name"]!;
+        string Run()
+        {
+            var r = App.StartChainDeployment("Acme.Night", [name]);
+            _f.WaitJob(((JobInfo)r["job"]!).Id);
+            Assert.Equal("ok", Assert.Single((List<Row>)App.Store.Deployment((long)r["id"]!)!["targets"]!)["outcome"]);
+            return App.DeploymentLog((long)r["id"]!);
+        }
+        // already on: no packet, no shutdown
+        App.ProbeOverride = (_, _, _) => new ProbeResult("10.0.0.1", [445]);
+        App.WolSender = (_, _, _) => throw new InvalidOperationException("the computer is on");
+        var log = Run();
+        Assert.Contains("already on", log);
+        Assert.Contains("Shutdown skipped", log);
+        // off until the packet arrives: the chain woke it, so it is shut down again
+        var sent = false;
+        App.ProbeOverride = (_, _, _) => sent ? new ProbeResult("10.0.0.1", [445]) : ProbeResult.None;
+        App.WolSender = (_, _, _) => sent = true;
+        log = Run();
+        Assert.True(sent);
+        Assert.DoesNotContain("Shutdown skipped", log);
+        Assert.Contains("Step 2/2: shutdown in 30s (only if woken by wake on LAN)", log);
+    }
+
+    [Fact]
     public void PackageWithoutFilesCanBeCreatedOnce()
     {
         App.Settings.Packages.Folder = _f.Temp.File("pk3");

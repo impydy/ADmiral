@@ -720,6 +720,7 @@
   "pk.meta.secret": "Secret file (key, password, licence)", "pk.meta.secret_hint": "Stored encrypted (DPAPI, tied to your Windows user), 1 MB at most. It can only be copied with \"administrators only\" access, only over an encrypted SMB connection, and only the one who added it can send it.",
   "pk.secret": "secret, stored encrypted", "pk.secret_tip": "The file is encrypted in the library; the hash is the content's. There is no vendor hash for it.",
   "ch.dest": "Destination folder, e.g. C:\\ProgramData\\Company", "ch.del_path": "File to delete, e.g. C:\\ProgramData\\Company\\old.cfg", "ch.delay": "Delay", "ch.wait_back": "wait until the computer is back",
+  "ch.only_woken": "only if the chain turned it on", "ch.only_woken_tip": "Shuts the computer down only when a wake on LAN step of this chain turned it on. A computer that was already on stays on.",
   "ch.wol_wait": "Wait for it to come up at most", "ch.scan_hint": "Refreshes reachability and inventory of this computer.",
   "ch.ph.powershell": "PowerShell script (runs as SYSTEM); an exit code other than 0 = failure", "ch.ph.cmd": "CMD commands (run as SYSTEM); %ERRORLEVEL% other than 0 = failure",
   "ch.continue": "continue on error", "ch.continue_tip": "If this step fails, the chain goes on with the next step (the computer's result is still failed)",

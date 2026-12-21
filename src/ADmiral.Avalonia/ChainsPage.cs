@@ -252,7 +252,8 @@ internal sealed partial class MainWindow
             "delete" => Box(s, "path", T("ch.del_path"), mono: true),
             // the optional message Windows shows before it goes down (empty: "ADmiral")
             "reboot" => Ui.Col(6, Ui.Row(12, Seconds(s, "ch.delay", 30, 15, 3600), Flag(s, "wait", "ch.wait_back", s.Bool("wait") != false)), Box(s, "text", T("ch.power_msg_ph"), max: 512)),
-            "shutdown" => Ui.Col(6, Seconds(s, "ch.delay", 30, 15, 3600), Box(s, "text", T("ch.power_msg_ph"), max: 512)),
+            "shutdown" => Ui.Col(6, Ui.Row(12, Seconds(s, "ch.delay", 30, 15, 3600), Flag(s, "only_if_woken", "ch.only_woken", s.Truthy("only_if_woken"), "ch.only_woken_tip")),
+                Box(s, "text", T("ch.power_msg_ph"), max: 512)),
             "wol" => Seconds(s, "ch.wol_wait", 300, 0, 3600),
             "wait" => Seconds(s, "ch.wait_for", 60, 1, 14400),
             "message" => Ui.Col(6, Lines(s, "text", T("ch.msg_ph"), 2, max: 500), Seconds(s, "ch.msg_time", 300, 10, 86400)),

@@ -1704,6 +1704,7 @@ public sealed partial class AdmiralService : IDisposable
             int? lastCode = null;
             var needReboot = false;
             var alreadyCurrent = 0;
+            var woken = false;                                                   // a wake on LAN step of this run turned the computer on
             try
             {
                 for (var i = 0; i < steps.Count; i++)
@@ -1815,8 +1816,12 @@ public sealed partial class AdmiralService : IDisposable
                                 Ev($"Wake on LAN sent to {mac} via {string.Join(", ", addrs)}; waiting up to {s.Seconds}s", guid);
                                 if ((s.Seconds ?? 0) > 0 && !WaitReachable(host, true, s.Seconds!.Value))
                                     fail = $"wake on LAN: the computer did not come up within {s.Seconds}s";
+                                else woken = true;
                                 break;
                             }
+                            case "shutdown" when s.OnlyIfWoken == true && !woken:
+                                Ev("Shutdown skipped: the computer was already on, this chain did not wake it", guid);
+                                break;
                             default:                                             // remote steps
                             {
                                 var res = Remote(host, s, onStep);

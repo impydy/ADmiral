@@ -720,6 +720,7 @@
   "pk.meta.secret": "Titkos fájl (kulcs, jelszó, licenc)", "pk.meta.secret_hint": "Titkosítva tárolja (DPAPI, a Windows-felhasználójához kötve), legfeljebb 1 MB. Csak „csak rendszergazdák” joggal másolható, csak titkosított SMB-kapcsolaton megy át, és csak az tudja elküldeni, aki feltöltötte.",
   "pk.secret": "titkos, titkosítva tárolva", "pk.secret_tip": "A fájl titkosítva van a tárban; a hash a tartalomé. Gyártói hash ehhez nincs.",
   "ch.dest": "Célmappa a gépen, pl. C:\\ProgramData\\Ceg", "ch.del_path": "Törlendő fájl, pl. C:\\ProgramData\\Ceg\\regi.cfg", "ch.delay": "Késleltetés", "ch.wait_back": "megvárja, amíg a gép újra elérhető",
+  "ch.only_woken": "csak ha a lánc kapcsolta be", "ch.only_woken_tip": "Csak akkor áll le a gép, ha ennek a láncnak egy Wake on LAN lépése kapcsolta be. Ha már eleve be volt kapcsolva, bekapcsolva marad.",
   "ch.wol_wait": "Várakozás a bekapcsolásra legfeljebb", "ch.scan_hint": "Elérhetőség és leltár frissítése erre a gépre.",
   "ch.ph.powershell": "PowerShell szkript (SYSTEM-ként fut); a kilépési kód nem 0 = hiba", "ch.ph.cmd": "CMD parancsok (SYSTEM-ként fut); %ERRORLEVEL% nem 0 = hiba",
   "ch.continue": "hiba esetén tovább", "ch.continue_tip": "Ha ez a lépés hibás, a lánc a következő lépéssel folytatódik (a gép eredménye ettől még hibás)",

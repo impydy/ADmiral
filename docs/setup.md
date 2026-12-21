@@ -116,6 +116,10 @@ add a restart step to a package for that.
 restart, shut down, wake on LAN, wait, send a message to the logged-on users, PowerShell or CMD. The files come from the
 package library. Click a package to see its steps.
 
+A shut-down step can be set to **only if the chain turned it on**: then it only powers the machine off if a wake on
+LAN step earlier in the same run woke it up. A machine that was already on (someone's working on it) stays on. Handy
+for night-time schedules: wake, install, back off - but only the ones that were off to begin with.
+
 **Config and key files.** A copy step drops any library file (`.ini`, `.cfg`, a licence, a key ...) into a folder on
 the machine. The folder can start with `{ProgramFiles}`, `{ProgramFilesX86}` or `{ProgramData}`, and the machine fills
 in its own path. A few things it does to keep this safe, since it runs as SYSTEM:

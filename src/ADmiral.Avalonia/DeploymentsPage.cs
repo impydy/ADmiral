@@ -454,7 +454,7 @@ internal sealed partial class MainWindow
         {
             "install" => $"{f} {s.S("args")}",
             "copy" => $"{f} → {s.S("path")}" + (s.S("acl") == "admins" ? $" ({T("ch.acl.admins")}{(s.Truthy("reader") ? ", " + s.S("reader") : "")})" : "") + (s.Bool("overwrite") == false ? $" ({T("ch.keep")})" : "") + (s.Truthy("backup") ? $" ({T("ch.backup")})" : ""),
-            "delete" => s.S("path"), "reboot" => T(s.Truthy("wait") ? "ch.reboot_wait" : "ch.in_s", sec) + msg, "shutdown" => T("ch.in_s", sec) + msg, "wol" => T("ch.wol_text", sec), "powershell" or "cmd" => script,
+            "delete" => s.S("path"), "reboot" => T(s.Truthy("wait") ? "ch.reboot_wait" : "ch.in_s", sec) + msg, "shutdown" => T("ch.in_s", sec) + (s.Truthy("only_if_woken") ? $" ({T("ch.only_woken")})" : "") + msg, "wol" => T("ch.wol_text", sec), "powershell" or "cmd" => script,
             "wait" => T("ch.wait_text", sec), "message" => $"„{s.S("text")}” ({T("ch.msg_text", sec)})", _ => "",
         };
         return T("ch.type." + s.S("type")) + (d.Trim().Length > 0 ? ": " + d.Trim() : "") + (s.Truthy("continue_on_error") ? $" ({T("ch.continue")})" : "");

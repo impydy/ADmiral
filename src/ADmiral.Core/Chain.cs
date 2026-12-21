@@ -244,6 +244,7 @@ public static partial class Chain
             case "shutdown":
                 c.Seconds = Math.Clamp(s.Seconds ?? DefaultPowerDelay, MinPowerDelay, 3600);
                 if (type == "reboot") c.Wait = s.Wait != false;
+                else c.OnlyIfWoken = s.OnlyIfWoken == true ? true : null;
                 c.Text = ValidPowerMessage(s.Text);
                 break;
             case "wol":
@@ -273,7 +274,7 @@ public static partial class Chain
                   + (s.SystemPath == true ? " (system folder allowed)" : ""),
         "delete" => $"delete {s.Path}",
         "reboot" => $"reboot in {s.Seconds}s" + (s.Wait == true ? " and wait" : "") + PowerText(s.Text),
-        "shutdown" => $"shutdown in {s.Seconds}s" + PowerText(s.Text),
+        "shutdown" => $"shutdown in {s.Seconds}s" + (s.OnlyIfWoken == true ? " (only if woken by wake on LAN)" : "") + PowerText(s.Text),
         "wol" => $"wake on LAN (wait {s.Seconds}s)",
         "powershell" or "cmd" => $"{s.Type}: {FirstLine(s.Script)}",
         "uninstall" => $"uninstall {s.Path}" + (string.IsNullOrEmpty(s.Args) ? "" : $" (switches for an uninstaller without a quiet command: {s.Args})"),

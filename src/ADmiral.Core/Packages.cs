@@ -58,6 +58,8 @@ public sealed class PackageStep
     [JsonPropertyName("seconds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Seconds { get; set; }
     /// <summary>reboot: wait until the computer is back before the next step.</summary>
     [JsonPropertyName("wait"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Wait { get; set; }
+    /// <summary>shutdown: only when a wake on LAN step of this chain turned the computer on (it was off before the run).</summary>
+    [JsonPropertyName("only_if_woken"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? OnlyIfWoken { get; set; }
     /// <summary>copy: who may access the copied file. null / "inherit": the destination folder's permissions;
     /// "admins": SYSTEM and Administrators only (plus <see cref="Reader"/>), inheritance off. A secret file needs "admins".</summary>
     [JsonPropertyName("acl"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Acl { get; set; }
