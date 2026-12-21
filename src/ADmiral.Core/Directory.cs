@@ -20,6 +20,24 @@ public sealed class ReadOnlyViolationException(string message) : UnauthorizedAcc
 /// <summary>An OU (or the Computers container) offered in the AD browser.</summary>
 public sealed record AdOu([property: JsonPropertyName("dn")] string Dn, [property: JsonPropertyName("name")] string Name);
 
+/// <summary>A part of AD the computers are read from: the OU itself (<see cref="Subtree"/> false: only the computers
+/// directly in it) or the OU and everything below it.</summary>
+public sealed record AdScope([property: JsonPropertyName("dn")] string Dn, [property: JsonPropertyName("subtree")] bool Subtree)
+{
+    /// <summary>Is the computer <paramref name="computerDn"/> inside this scope?</summary>
+    public bool Contains(string? computerDn) => Subtree
+        ? DnUtil.IsUnder(computerDn, Dn)
+        : !string.IsNullOrEmpty(computerDn) && DnUtil.NormDn(DnUtil.ParentDn(computerDn)) == DnUtil.NormDn(Dn);
+
+    /// <summary>The configured scopes (<see cref="LdapSettings.ScopeOus"/>, <see cref="LdapSettings.ScopeTrees"/>);
+    /// empty: the whole base DN.</summary>
+    public static List<AdScope> FromSettings(LdapSettings s) =>
+        [.. s.ScopeTrees.Select(d => new AdScope(d, true)), .. s.ScopeOus.Select(d => new AdScope(d, false))];
+
+    /// <summary>The OU path the collection rules compare (contoso.local/Workstations/Budapest) of the OU itself.</summary>
+    public string OuPath => DnUtil.OuPath("CN=x," + Dn);
+}
+
 /// <summary>The directory ADmiral reads computers and users from: Active Directory (<see cref="AdDirectory"/>) or a
 /// demo implementation. Every member only reads. Records use the snake_case keys of the Python version
 /// (<c>guid, name, dns_hostname, dn, ou, os, ...</c>).</summary>
@@ -28,8 +46,9 @@ public interface IDirectory
     /// <summary>Bind and describe the connection ("Bound to dc01 as ... [Kerberos]"); throws on failure.</summary>
     string Test();
 
-    /// <summary>Every computer in <paramref name="baseDn"/> (default: the configured base DN) and below.</summary>
-    List<Dictionary<string, object?>> FetchComputers(string? baseDn = null);
+    /// <summary>Every computer in <paramref name="baseDn"/> (default: the configured base DN) and below; with
+    /// <paramref name="subtree"/> false only the ones directly in it.</summary>
+    List<Dictionary<string, object?>> FetchComputers(string? baseDn = null, bool subtree = true);
 
     /// <summary>The OUs (and the Computers container) directly below <paramref name="parent"/>, sorted by name.</summary>
     List<AdOu> ListOus(string? parent = null);
@@ -478,12 +497,12 @@ public sealed class AdDirectory : IDirectory
                    .ToList();
     }
 
-    public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null)
+    public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null, bool subtree = true)
     {
         var b = Scope(baseDn);
         using var conn = Connect();
         var outList = new List<Dictionary<string, object?>>();
-        foreach (var e in conn.Search(new LdapQuery(b, _s.SearchFilter, LdapScope.Subtree, ComputerAttrs, PageSize)))
+        foreach (var e in conn.Search(new LdapQuery(b, _s.SearchFilter, subtree ? LdapScope.Subtree : LdapScope.OneLevel, ComputerAttrs, PageSize)))
         {
             var attrs = Decode(e);
             // the entry's own DN is authoritative; the attribute may be absent / empty

@@ -337,15 +337,14 @@ internal sealed partial class MainWindow
     }
 
     // ------------------------------------------------------------------ AD import
-    /// <summary>Read-only: pick the OU the import starts from (only LDAP searches are issued).</summary>
-    private async Task AdBrowserDialog(bool users = false)
+    /// <summary>The OU tree of the AD browser, read level by level as it is opened (only LDAP searches are issued).
+    /// null when AD cannot be read (the error was shown).</summary>
+    private async Task<(TreeView Tree, string Root)?> OuTree(Action<string> selected)
     {
         JsonObject? first = null;
         await Guard(async () => first = J.Obj(await Task.Run(() => Service.AdOus())));
-        if (first is null) return;
+        if (first is null) return null;
         var root = first.S("root");
-        var chosen = root;
-        var sel = new TextBlock { TextWrapping = TextWrapping.Wrap }.Cls("mono");
         var tree = new TreeView { MinHeight = 120 };
         TreeViewItem Node(string dn, string name, JsonArray? kids = null)
         {
@@ -379,26 +378,134 @@ internal sealed partial class MainWindow
         }
         tree.SelectionChanged += (_, _) =>
         {
-            if (tree.SelectedItem is not TreeViewItem { Tag: string dn }) return;
-            chosen = dn;
-            sel.Text = dn == root ? T("ad.whole") : dn;
+            if (tree.SelectedItem is TreeViewItem { Tag: string dn }) selected(dn);
         };
         var domain = string.Join('.', root.Split(',').Where(p => p.Trim().StartsWith("DC=", StringComparison.OrdinalIgnoreCase)).Select(p => p.Split('=', 2)[1]));
         var top = Node(root, domain.Length > 0 ? domain : root, first["children"] as JsonArray ?? []);
         tree.Items.Add(top);
         tree.SelectedItem = top;
-        var box = Ui.Boxed(tree);
+        return (tree, root);
+    }
+
+    /// <summary>Read-only: pick the OU the import of the users starts from; the computers: <see cref="OuPickerDialog"/>.</summary>
+    private async Task AdBrowserDialog(bool users = false)
+    {
+        if (!users)
+        {
+            await OuPickerDialog();
+            return;
+        }
+        var chosen = "";
+        var sel = new TextBlock { TextWrapping = TextWrapping.Wrap }.Cls("mono");
+        string root = "";
+        var made = await OuTree(dn =>
+        {
+            chosen = dn;
+            sel.Text = dn == root ? T("ad.whole") : dn;
+        });
+        if (made is not { } m) return;
+        root = m.Root;
+        if (chosen.Length == 0 || chosen == root) (chosen, sel.Text) = (root, T("ad.whole"));
+        var box = Ui.Boxed(m.Tree);
         box.Height = 340;
         Layer? layer = null;
-        layer = Dialog(T(users ? "ad.title_users" : "ad.title"), Ui.Col(8, Ui.Callout(T(users ? "ad.hint_users" : "ad.hint")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
+        layer = Dialog(T("ad.title_users"), Ui.Col(8, Ui.Callout(T("ad.hint_users")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
         [
             Ui.Btn(T("d.cancel"), () => layer!.Close()),
             Ui.Btn(T("ad.import"), () =>
             {
                 layer!.Close();
-                _ = StartJob(users ? "ad-users" : "ad-sync", baseDn: chosen == root ? null : chosen);
+                _ = StartJob("ad-users", baseDn: chosen == root ? null : chosen);
             }, primary: true),
         ]);
+    }
+
+    /// <summary>Several OUs from the tree, each as "only itself" or "with everything below it". Without
+    /// <paramref name="picked"/>: read their computers now, or save them as a collection (the scan can then go to that
+    /// collection); with it (the read scope of the settings): hand the list back.</summary>
+    internal async Task OuPickerDialog(IReadOnlyList<AdScope>? initial = null, Action<List<AdScope>>? picked = null)
+    {
+        var list = (initial ?? []).ToList();
+        var current = "";
+        var made = await OuTree(dn => current = dn);
+        if (made is not { } m) return;
+        var root = m.Root;
+        var rows = new StackPanel { Spacing = 4 };
+        var name = new TextBox { PlaceholderText = T("ad.fleet_name"), Width = 220, MaxLength = 200 };
+        Button[] needList = [];
+        void Draw()
+        {
+            rows.Children.Clear();
+            for (var i = 0; i < list.Count; i++)
+            {
+                var at = i;
+                var s = list[i];
+                var x = new Button { Content = "✕", Padding = new Thickness(6, 0) }.Cls("x");
+                x.Click += (_, _) => { list.RemoveAt(at); Dispatcher.UIThread.Post(Draw); };
+                Avalonia.Automation.AutomationProperties.SetName(x, T("ad.remove"));
+                var below = Ui.Check(T("ad.below"), s.Subtree, on => list[at] = list[at] with { Subtree = on }).Tip(T("ad.below_tip"));
+                below.Margin = new Thickness(12, 0, 0, 0);
+                rows.Children.Add(new DockPanel
+                {
+                    Children = { x.Docked(Dock.Right), below.Docked(Dock.Right), new SelectableTextBlock { Text = s.Dn, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }.Cls("mono") },
+                });
+            }
+            if (list.Count == 0) rows.Children.Add(Ui.Wrapped(T(picked is null ? "ad.none" : "ad.none_scope"), "faint"));
+            foreach (var b in needList) b.IsEnabled = list.Count > 0;
+        }
+        void Add()
+        {
+            if (current.Length == 0 || current == root) { Toast(T("ad.pick_ou"), bad: true); return; }
+            if (list.Exists(s => DnUtil.NormDn(s.Dn) == DnUtil.NormDn(current))) return;
+            list.Add(new AdScope(current, false));
+            Draw();
+        }
+        m.Tree.DoubleTapped += (_, _) => Add();
+        var box = Ui.Boxed(m.Tree);
+        box.Height = 300;
+        var scoped = AdScope.FromSettings(Service.Settings.Ldap).Count > 0;
+        var body = Ui.Col(8, Ui.Callout(T(picked is null ? "ad.hint_multi" : "ad.hint_scope")), box,
+            Ui.Row(8, Ui.Btn(T("ad.add"), Add, "ou"), Ui.Text(T("ad.add_tip"), "faint")),
+            Ui.Heading(T("ad.chosen")), rows);
+        if (picked is null && scoped) body.Children.Add(Ui.Wrapped(T("ad.scoped_note"), "faint"));
+        Layer? layer = null;
+        Control[] buttons;
+        if (picked is not null)
+        {
+            var ok = Ui.Btn(T("d.ok"), () => { layer!.Close(); picked(list); }, primary: true);
+            buttons = [Ui.Btn(T("d.cancel"), () => layer!.Close()), ok];
+        }
+        else
+        {
+            var save = Ui.Btn(T("ad.save_fleet"), () => _ = Guard(async () =>
+            {
+                var n = (name.Text ?? "").Trim();
+                if (n.Length == 0) throw new ArgumentException(T("err.fleet_name_required"));
+                var scopes = list.ToList();
+                await Task.Run(() => Service.CreateOuFleet(n, scopes, T("ad.fleet_desc")));
+                layer!.Close();
+                Toast(T("ad.fleet_saved", ("name", n)));
+                await Reload();
+            }), "coll_dyn").Tip(T("ad.save_fleet_tip"));
+            var read = Ui.Btn(T("ad.import_ous"), () =>
+            {
+                layer!.Close();
+                _ = StartJob("ad-sync", scopes: list.ToList());
+            }, primary: true);
+            var whole = Ui.Btn(T(scoped ? "ad.import_scope" : "ad.import_all"), () =>
+            {
+                layer!.Close();
+                _ = StartJob("ad-sync");
+            }).Tip(T(scoped ? "ad.import_scope_tip" : "ad.import_all_tip"));
+            needList = [save, read];
+            body.Children.Add(Ui.Boxed(Ui.Row(8, Ui.Text(T("ad.as_fleet"), "muted"), name, save), padding: new Thickness(10, 8)));
+            buttons = [Ui.Btn(T("d.cancel"), () => layer!.Close()), whole, read];
+            layer = Dialog(T("ad.title"), body, buttons, width: 820);
+            Draw();
+            return;
+        }
+        layer = Dialog(T("ad.title_scope"), body, buttons, width: 820);
+        Draw();
     }
 
     // ------------------------------------------------------------------ settings, about, shortcuts

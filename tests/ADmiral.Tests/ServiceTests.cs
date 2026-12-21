@@ -284,6 +284,74 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void SeveralOusOnlyThemselvesOrWithTheTreeBelow()
+    {
+        var total = App.Computers().Count;
+        string ws = $"OU=Workstations,{Demo.Domain}", lab = $"OU=Lab,{Demo.Domain}", sql = $"OU=SQL,OU=Servers,{Demo.Domain}";
+        int Under(string ou) => App.Computers().Count(c => ((string)c["dn"]!).EndsWith("," + ou, StringComparison.Ordinal));
+        // Workstations has no computer of its own, only its sub-OUs do
+        Assert.Equal(0, App.SyncAd(scopes: [new AdScope(ws, false)])["total"]);
+        Assert.Equal(total, App.Computers().Count);                     // nothing outside the chosen OUs is touched
+        var r = App.SyncAd(scopes: [new AdScope(ws, true), new AdScope(lab, false), new AdScope(sql, false), new AdScope(ws, true)]);
+        Assert.Equal(Under(ws) + Under(lab) + Under(sql), r["total"]);  // overlapping OUs count once
+
+        // the read scope of the settings: a full import keeps only what is inside it
+        App.Settings.Ldap.ScopeTrees = [ws];
+        App.Settings.Ldap.ScopeOus = [lab];
+        var inside = Under(ws) + Under(lab);
+        r = App.SyncAd();
+        Assert.Equal(inside, r["total"]);
+        Assert.Equal(total - inside, r["removed"]);
+        Assert.Equal(inside, App.Computers().Count);
+        Assert.Equal(0, App.SyncAd(scopes: [new AdScope(sql, false)])["total"]);   // an OU outside the scope brings nothing in
+        App.Settings.Ldap.ScopeTrees = [];
+        App.Settings.Ldap.ScopeOus = [];
+        App.SyncAd();
+        Assert.Equal(total, App.Computers().Count);
+    }
+
+    [Fact]
+    public void CollectionOfOusHasExactlyTheirComputers()
+    {
+        string ws = $"OU=Workstations,{Demo.Domain}", lab = $"OU=Lab,{Demo.Domain}";
+        var fleet = App.CreateOuFleet("Picked OUs", [new AdScope(ws, true), new AdScope(lab, false)]);
+        var members = App.FleetMembers((long)fleet["id"]!).Select(c => (string)c["dn"]!).ToList();
+        Assert.Equal(App.Computers().Count(c => ((string)c["dn"]!).EndsWith("," + ws, StringComparison.Ordinal) || ((string)c["dn"]!).EndsWith("," + lab, StringComparison.Ordinal)),
+                     members.Count);
+        Assert.All(members, dn => Assert.True(dn.EndsWith("," + ws, StringComparison.Ordinal) || dn.EndsWith("," + lab, StringComparison.Ordinal), dn));
+        // only the OU itself: none of Workstations' sub-OUs
+        var flat = App.CreateOuFleet("Workstations only", [new AdScope(ws, false)]);
+        Assert.Empty(App.FleetMembers((long)flat["id"]!));
+        Assert.ThrowsAny<ArgumentException>(() => App.CreateOuFleet("Nothing", []));
+    }
+
+    [Fact]
+    public void ReadScopeSettingsAreCheckedAndCleaned()
+    {
+        var s = new Settings { Mode = "ldap" };
+        s.Ldap.Server = "dc01.corp.local";
+        s.Ldap.BaseDn = "DC=corp,DC=local";
+        s.Ldap.ScopeTrees = [" OU=A,DC=corp,DC=local ", "ou=a,dc=corp,dc=local", ""];
+        s.Ldap.ScopeOus = ["OU=A,DC=corp,DC=local", "OU=B,DC=corp,DC=local"];
+        Config.ValidateSettings(s);
+        Assert.Equal(["OU=A,DC=corp,DC=local"], s.Ldap.ScopeTrees);
+        Assert.Equal(["OU=B,DC=corp,DC=local"], s.Ldap.ScopeOus);       // in both lists: with its subtree
+        s.Ldap.ScopeOus = ["OU=X,DC=other,DC=local"];
+        Assert.Throws<ConfigError>(() => Config.ValidateSettings(s));
+        var path = Path.Combine(Path.GetTempPath(), $"admiral-scope-{Guid.NewGuid():N}.toml");
+        try
+        {
+            s.Ldap.ScopeOus = ["OU=B,DC=corp,DC=local"];
+            Persist.SaveSettings(s, path);
+            Assert.Contains("scope_trees = [\"OU=A,DC=corp,DC=local\"]", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void DemoOuTreeAndScopedFetch()
     {
         var d = new DemoDirectory();
@@ -366,7 +434,7 @@ public sealed class ServiceTests : IDisposable
     {
         private readonly DemoDirectory _d = new();
         public string Test() => _d.Test();
-        public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null) => _d.FetchComputers(baseDn).Take(5).ToList();
+        public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null, bool subtree = true) => _d.FetchComputers(baseDn, subtree).Take(5).ToList();
         public List<AdOu> ListOus(string? parent = null) => _d.ListOus(parent);
         public List<string> GroupMembers(string groupDn) => _d.GroupMembers(groupDn);
         public Dictionary<string, Dictionary<string, object?>> FetchUsers(IEnumerable<string> names) => _d.FetchUsers(names);

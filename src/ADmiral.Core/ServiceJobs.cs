@@ -9,7 +9,7 @@ public static class ServiceJobs
         ["ad-sync", "ad-users", "updates", "vulns", "choco", "deploy", "wuinstall", "message", "power"];
 
     public static JobInfo Start(AdmiralService a, string kind, long? fleetId = null, IReadOnlyList<string>? ids = null,
-                                string? baseDn = null, string? packageId = null)
+                                string? baseDn = null, string? packageId = null, IReadOnlyList<AdScope>? scopes = null)
     {
         ArgumentNullException.ThrowIfNull(a);
         if (!Kinds.Contains(kind)) throw new ArgumentException($"Not a job kind: '{kind}'");
@@ -18,7 +18,7 @@ public static class ServiceJobs
         if (ids is not null) a.Store.ResolveNames(ids);         // unknown computer: early
         Func<Progress, object?> fn = kind switch
         {
-            "ad-sync" => p => a.SyncAd(p, baseDn),
+            "ad-sync" => p => a.SyncAd(p, baseDn, scopes),
             "ad-users" => p => a.SyncAdUsers(p, baseDn),
             "vulns" => p => a.RefreshVulns(p),
             "choco" => p => a.ChocoCheck(p, packageId),

@@ -149,7 +149,7 @@ public class DirectoryTests
     private sealed class FakeDirectory : IDirectory
     {
         public string Test() => "demo";
-        public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null) => [];
+        public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null, bool subtree = true) => [];
         public List<AdOu> ListOus(string? parent = null) => [];
         public List<string> GroupMembers(string groupDn) => [];
         public Dictionary<string, Dictionary<string, object?>> FetchUsers(IEnumerable<string> names) => [];

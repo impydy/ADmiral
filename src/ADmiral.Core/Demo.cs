@@ -687,8 +687,9 @@ public sealed class DemoDirectory : IDirectory
         return [.. kids.Select(kv => new AdOu(kv.Key, kv.Value)).OrderBy(o => o.Name.ToLowerInvariant(), StringComparer.Ordinal)];
     }
 
-    public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null)
+    public List<Dictionary<string, object?>> FetchComputers(string? baseDn = null, bool subtree = true)
     {
+        var scope = string.IsNullOrEmpty(baseDn) ? null : new AdScope(baseDn, subtree);
         // memberOf mirrors the demo groups' member lists, like a real DC would
         Dictionary<string, HashSet<string>> groups;
         lock (_lock)
@@ -697,7 +698,7 @@ public sealed class DemoDirectory : IDirectory
         foreach (var c in _computers)
         {
             var dn = (string)c["dn"]!;
-            if (!string.IsNullOrEmpty(baseDn) && !DnUtil.IsUnder(dn, baseDn)) continue;
+            if (scope is not null && !scope.Contains(dn)) continue;
             var d = new Dictionary<string, object?>(c);
             var all = new HashSet<string>((List<string>)c["member_of"]!, StringComparer.Ordinal);
             foreach (var (g, ms) in groups)

@@ -253,7 +253,7 @@ internal sealed partial class MainWindow : Window
 
     /// <summary>Start a job and follow it in the status bar. <paramref name="ids"/> null = every computer; an empty list is
     /// refused here, because the service would take it for "every computer" too.</summary>
-    public async Task StartJob(string kind, IReadOnlyList<string>? ids = null, long? fleetId = null, string? baseDn = null)
+    public async Task StartJob(string kind, IReadOnlyList<string>? ids = null, long? fleetId = null, string? baseDn = null, IReadOnlyList<AdScope>? scopes = null)
     {
         if (ids is { Count: 0 })
         {
@@ -261,7 +261,7 @@ internal sealed partial class MainWindow : Window
             return;
         }
         JobInfo? job = null;
-        await Guard(async () => job = await Task.Run(() => ServiceJobs.Start(Service, kind, fleetId, ids, baseDn)));
+        await Guard(async () => job = await Task.Run(() => ServiceJobs.Start(Service, kind, fleetId, ids, baseDn, scopes: scopes)));
         if (job is not null) await Follow(job.Id);
     }
 

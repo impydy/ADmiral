@@ -140,6 +140,56 @@ public sealed partial class WindowTests : IDisposable
         await Settle();
     }
 
+    private static async Task PickOu(MainWindow w, string name)
+    {
+        var tree = w.GetVisualDescendants().OfType<TreeView>().Last();
+        var top = (TreeViewItem)tree.Items[0]!;
+        tree.SelectedItem = top.Items.OfType<TreeViewItem>().First(i => i.Header as string == name);
+        await Click(w, "ad.add");
+    }
+
+    [Fact]
+    public Task SeveralOusAreSavedAsACollection() => Run(async w =>
+    {
+        _ = w.OuPickerDialog();
+        await Settle();
+        await PickOu(w, "Lab");
+        await PickOu(w, "Workstations");
+        await PickOu(w, "Lab");                                                            // once only
+        Assert.Equal(2, w.GetVisualDescendants().OfType<CheckBox>().Count(c => c.Content as string == Strings.T("ad.below")));
+        w.GetVisualDescendants().OfType<CheckBox>().Last(c => c.Content as string == Strings.T("ad.below")).IsChecked = true;   // Workstations with its sub-OUs
+        w.GetVisualDescendants().OfType<TextBox>().First(b => b.PlaceholderText == Strings.T("ad.fleet_name")).Text = "Labor és munkaállomások";
+        Shot(w, "ou-picker");
+        await Click(w, "ad.save_fleet");
+        await Settle();
+        var fleet = _service.GetFleet("Labor és munkaállomások");
+        var members = _service.FleetMembers((long)fleet["id"]!);
+        Assert.Equal(_service.Computers().Count(c => (string)c["ou"]! == "contoso.local/Lab" || ((string)c["ou"]!).StartsWith("contoso.local/Workstations/", StringComparison.Ordinal)), members.Count);
+        Assert.NotEmpty(members);
+    });
+
+    [Fact]
+    public Task ReadScopeIsChosenInTheSettings() => Run(async w =>
+    {
+        w.SetSection("settings");
+        await Settle();
+        var page = (SettingsPage)typeof(MainWindow).GetField("_settings", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(w)!;
+        page.Show("connections", "directory");
+        await Settle();
+        Shot(w, "settings-scope");
+        await Click(w, "s.scope_pick");
+        await Settle();
+        await PickOu(w, "Servers");
+        w.GetVisualDescendants().OfType<CheckBox>().Last(c => c.Content as string == Strings.T("ad.below")).IsChecked = true;
+        await Click(w, "d.ok");
+        await Click(w, "s.save");
+        Assert.Equal([$"OU=Servers,{Demo.Domain}"], _service.Settings.Ldap.ScopeTrees);
+        Assert.Empty(_service.Settings.Ldap.ScopeOus);
+        await Click(w, "s.scope_clear");
+        await Click(w, "s.save");
+        Assert.Empty(_service.Settings.Ldap.ScopeTrees);
+    });
+
     [Fact]
     public Task SavingUntouchedSettingsChangesNothing() => Run(async w =>
     {

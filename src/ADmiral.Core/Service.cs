@@ -3194,21 +3194,53 @@ public sealed partial class AdmiralService : IDisposable
         return new Row { ["root"] = root, ["parent"] = string.IsNullOrEmpty(parent) ? root : parent, ["children"] = kids };
     }
 
-    /// <summary>Read computers from AD: the whole domain, or only <paramref name="baseDn"/> (an OU) and below.
-    /// {added, updated, removed, total}.</summary>
-    public Dictionary<string, int> SyncAd(Progress? progress = null, string? baseDn = null)
+    /// <summary>Read computers from AD. Nothing given: the read scope of the settings (<see cref="AdScope.FromSettings"/>),
+    /// or the whole domain when that is empty; then a computer outside the scope is dropped like one deleted from AD.
+    /// <paramref name="baseDn"/> or <paramref name="scopes"/>: only those OUs (computers elsewhere are left alone),
+    /// and still nothing outside the scope of the settings. {added, updated, removed, total}.</summary>
+    public Dictionary<string, int> SyncAd(Progress? progress = null, string? baseDn = null, IReadOnlyList<AdScope>? scopes = null)
     {
         progress?.Report(0, 1, "Active Directory…");
-        var scope = string.IsNullOrEmpty(baseDn) ? null : baseDn;
-        var records = Directory.FetchComputers(scope);
+        var configured = AdScope.FromSettings(Settings.Ldap);
+        bool Allowed(string? dn) => configured.Count == 0 || configured.Exists(s => s.Contains(dn));
+        List<AdScope>? asked = scopes is { Count: > 0 } ? [.. scopes] : string.IsNullOrEmpty(baseDn) ? null : [new AdScope(baseDn, true)];
+        var read = asked ?? (configured.Count > 0 ? configured : null);
+        List<Dictionary<string, object?>> records;
+        if (read is null) records = Directory.FetchComputers();
+        else
+        {
+            var byGuid = new Dictionary<string, Dictionary<string, object?>>();
+            foreach (var s in read)
+                foreach (var r in Directory.FetchComputers(s.Dn, s.Subtree))
+                    byGuid[Str(r.GetValueOrDefault("guid"))] = r;              // overlapping OUs: once
+            records = [.. byGuid.Values];
+        }
+        records = [.. records.Where(r => Allowed(r.GetValueOrDefault("dn") as string))];
         progress?.Report(0, 1, $"{records.Count}…");
-        var result = Store.UpsertFromAd(records, scope);
+        // a full read covers every computer (outside the scope too); one of some OUs only those OUs
+        var result = Store.UpsertCovering(records, asked is null ? null : dn => asked.Exists(s => s.Contains(dn)));
         result["total"] = records.Count;
         DataChanged();
+        var where = asked ?? (configured.Count > 0 ? configured : null);
         Store.Log("ad-sync", T("log.ad_sync", ("total", records.Count), ("added", result["added"]), ("removed", result["removed"]))
-                             + (scope is null ? "" : T("log.ad_scope", ("ou", scope))));
+                             + (where is null ? "" : T("log.ad_scope", ("ou", string.Join("; ", where.Select(s => s.Dn + (s.Subtree ? "" : T("log.ad_only"))))))));
         progress?.Report(1, 1, "OK");
         return result;
+    }
+
+    /// <summary>A dynamic collection of the computers in <paramref name="scopes"/>: one rule per OU on the OU path
+    /// (equals: the OU itself; starts with ".../": below it), any of them.</summary>
+    public Row CreateOuFleet(string name, IReadOnlyList<AdScope> scopes, string description = "")
+    {
+        if (scopes is not { Count: > 0 }) throw new ArgumentException(T("err.ou_fleet_empty"));
+        var conditions = new JsonArray();
+        foreach (var s in scopes.DistinctBy(s => (DnUtil.NormDn(s.Dn), s.Subtree)))
+        {
+            var path = s.OuPath;
+            conditions.Add(new JsonObject { ["field"] = "ou", ["op"] = "equals", ["value"] = path });
+            if (s.Subtree) conditions.Add(new JsonObject { ["field"] = "ou", ["op"] = "startswith", ["value"] = path + "/" });
+        }
+        return CreateFleet(name, "dynamic", description, new JsonObject { ["match"] = "any", ["conditions"] = conditions });
     }
 
     // ------------------------------------------------------------------ targets

@@ -722,7 +722,12 @@ public sealed class Store : IDisposable
     /// <paramref name="scope"/> (a DN) means only that OU and everything below it was read: computers elsewhere are
     /// left alone, and only the ones inside it that vanished are dropped. Scan / inventory data is preserved.
     /// Each record needs "guid" and may carry the <see cref="Db.AdFields"/>.</summary>
-    public Dictionary<string, int> UpsertFromAd(IEnumerable<IReadOnlyDictionary<string, object?>> records, string? scope = null)
+    public Dictionary<string, int> UpsertFromAd(IEnumerable<IReadOnlyDictionary<string, object?>> records, string? scope = null) =>
+        UpsertCovering(records, string.IsNullOrEmpty(scope) ? null : dn => DnUtil.IsUnder(dn, scope));
+
+    /// <summary>The same with any part of AD: <paramref name="inScope"/> tells which computers (by DN) the read covered;
+    /// null: all of them.</summary>
+    public Dictionary<string, int> UpsertCovering(IEnumerable<IReadOnlyDictionary<string, object?>> records, Func<string, bool>? inScope)
     {
         var now = Db.UtcNow();
         return InTx(() =>
@@ -730,7 +735,7 @@ public sealed class Store : IDisposable
             Bump();
             var rows = Query("SELECT guid, dn FROM computers");
             var existing = rows.Select(r => (string)r["guid"]!).ToHashSet();
-            var inScope = rows.Where(r => string.IsNullOrEmpty(scope) || DnUtil.IsUnder(r["dn"] as string ?? "", scope))
+            var covered = rows.Where(r => inScope is null || inScope(r["dn"] as string ?? ""))
                               .Select(r => (string)r["guid"]!).ToHashSet();
             var seen = new HashSet<string>();
             int added = 0, updated = 0;
@@ -757,7 +762,7 @@ public sealed class Store : IDisposable
                     added++;
                 }
             }
-            var removed = inScope.Except(seen).ToList();
+            var removed = covered.Except(seen).ToList();
             foreach (var g in removed) Execute("DELETE FROM computers WHERE guid = ?", g);
             return new Dictionary<string, int> { ["added"] = added, ["updated"] = updated, ["removed"] = removed.Count };
         });

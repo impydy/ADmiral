@@ -20,7 +20,8 @@ The UI speaks Hungarian and English.
 - **Search** - press `Ctrl+K` anywhere to jump to a computer, user, program, printer or page. Device searches you
   use a lot can be saved and reopened from the Devices page.
 - **Collections** - static lists or dynamic ones built from rules ("OS contains Windows 10 and OU is Sales").
-  Compare a collection with an AD group (read-only, nothing is written to AD).
+  Compare a collection with an AD group (read-only, nothing is written to AD). In the AD sync window you can pick a
+  few OUs and save them straight as a collection, then point scans, schedules and deployments at it.
 - **Software & vulnerabilities** - what's installed where, matched against known CVEs (NVD + CISA KEV).
 - **Windows updates** - which machines are behind on Microsoft's monthly security releases.
 - **Deployments** - push an `.msi` or `.exe` from your package library to a selection of machines and watch the
@@ -48,7 +49,9 @@ self-contained build, so there's nothing else to install first.
 After the first start, open **Settings** and fill in:
 
 1. **Active Directory** - your domain controller and the search base (e.g. `DC=contoso,DC=local`). Kerberos is the
-   default and works with the logged-on user. A plain read-only account is enough for reading AD.
+   default and works with the logged-on user. A plain read-only account is enough for reading AD. Only care about
+   a few OUs? Pick them under **Read scope** - each one either on its own or with everything below it - and
+   ADmiral leaves the rest of the domain alone.
 2. **Inventory collection** - to read inventory from the computers you need an account that's a local admin on them
    (usually a dedicated service account). Inventory goes over `ADMIN$` + a short-lived service by default, or WinRM
    if you prefer.
