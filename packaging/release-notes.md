@@ -1,51 +1,31 @@
-## ADmiral 0.8.0
-
-### Teljesen új felület
-Az ADmiral ablakát az alapoktól újraírtuk. Eddig HTML oldalak futottak egy beágyazott böngészőben (Microsoft Edge WebView2), mostantól az ablak natív, [Avalonia](https://avaloniaui.net) alapú. Minden oldal megvan, ami eddig is volt, csak gyorsabb és egyszerűbb lett mögötte a működés.
-- **Nincs többé WebView2:** nem kell telepíteni a Runtime-ot, és megszűnt a 0.7.x ismert hibája is: az ablak akkor is elindul, ha normál felhasználóként vagy bejelentkezve, és az UAC-ablakban másik, rendszergazdai fiókot adsz meg.
-- **Nincs helyi webszerver:** az ablak közvetlenül hívja a programot, nincs helyi port és nincs token, amit más felhasználó vagy egy weboldal elérhetne.
-- Saját címsor Windowson, világos és sötét téma. Ha a videokártya miatt gond van a rajzolással, a `--software` kapcsolóval szoftveresen is rajzol.
+## ADmiral 0.8.1
 
 ### Újdonságok
-- **Hardver:** lemezállapot (SMART, kopás), akkumulátor kopása, a gép kora (a beírt vásárlási dátumból, vagy a BIOS dátumából becsülve; virtuális gépeknél nem), garancia vége, és egy lista a cserére érett gépekről.
-- **Gép részletei:** az automatikusan induló programok, a nem Microsoftos ütemezett feladatok és a gép tanúsítványai, a hamarosan lejárók kiemelve.
-- **Eltávolítás:** a Szoftverek listából programot is el lehet távolítani a gépekről.
-- **Karbantartási ablakok:** a telepítések és az eltávolítások ütemezhetők (egyszer, naponta, hetente vagy havonta).
-- **Gyorskeresés:** `Ctrl+K` bárhol, gépre, felhasználóra, programra, nyomtatóra vagy oldalra ugrik. A gyakran használt eszközkereséseket el lehet menteni az Eszközök oldalon.
-- **Riportok e-mailben:** gépek, hardver, szoftverek, sérülékenységek vagy a legutóbbi telepítések XLSX vagy PDF mellékletként, naponta, hetente vagy havonta, a saját SMTP szerveren keresztül (Beállítások > E-mail, tesztlevéllel). A jelszó titkosítva tárolódik, és titkosítatlan kapcsolaton soha nem megy ki.
-- Szebb naptár mindkét témában, és ha egy listában csak egy gép van, a görgetősáv már nem takarja el.
+- **Több OU beolvasása:** az AD-beolvasás ablakában több OU is kiválasztható. Mindegyiknél megadható, hogy csak magát az OU-t olvassa be, vagy az alatta lévőket is. A kiválasztottakat be lehet olvasni, vagy el lehet menteni **gyűjteményként**. Utóbbi egy dinamikus gyűjtemény, amire a szkennelés, az ütemezés és a telepítés irányítható, és az OU-ba később bekerülő gépek automatikusan benne lesznek.
+- **Beolvasási hatókör:** a Beállítások > Windows AD alatt megadható, mely OU-kból olvassa be a gépeket a program. Ha be van állítva, a teljes beolvasás csak ezekből olvas, az ezen kívül eső gépek pedig kikerülnek a programból. Üresen hagyva a teljes tartományt olvassa, mint eddig.
+- **Leállítás csak ha a lánc kapcsolta be:** a telepítési lánc leállítás-lépésénél új jelölőnégyzet van. Bekapcsolva csak akkor áll le a gép, ha ugyanennek a futásnak egy Wake on LAN lépése kapcsolta be. A már eleve bekapcsolt gép bekapcsolva marad. Az ütemezett feladatokra is érvényes, mert azok a láncot futtatják.
+- A Windows AD beállításainál a „Kapcsolat tesztelése” gomb feljebb került, rögtön a kapcsolati mezők alá.
 
-### Megszűnt
-- **A böngészős felület és az `admiral serve` parancs:** az ablak mindent tud, ami ott volt.
-- **A szinkronizálás több ADmiral példány között:** a régi beállításai a következő mentéskor törlődnek, a telepítő pedig eltávolítja a hozzá tartozó tűzfalszabályt.
+### Javítások
+- **Telepítések:** új telepítés indítása után az alsó lista (a gépek állapota) nem frissült, és ismétlődő hibaüzenet jelent meg („already has a visual parent”), amíg másik oldalra, majd vissza nem váltottál.
 
 ### Frissítés
-Töltsd le az `ADmiral-Setup-0.8.0.exe` fájlt, és futtasd a régi verzió fölött. A beállítások és az adatok megmaradnak, a régi ablak fájljait a telepítő eltávolítja. A WebView2 Runtime-hoz nem nyúl, mert azt más programok is használhatják.
+Töltsd le az `ADmiral-Setup-0.8.1.exe` fájlt, és futtasd a régi verzió fölött. A beállítások és az adatok megmaradnak.
 
 ---
 
-## ADmiral 0.8.0
-
-### A whole new window
-ADmiral's window was rewritten from scratch. Until now it was HTML pages in an embedded browser (Microsoft Edge WebView2); now it's a native window built on [Avalonia](https://avaloniaui.net). Every page you had is still there, it's just quicker and a lot simpler under the hood.
-- **No more WebView2:** there's no runtime to install, and the known 0.7.x problem is gone too: the window starts even when you're signed in as a standard user and enter another (administrator) account in the UAC prompt.
-- **No local web server:** the window calls the program directly. There's no local port and no token for other users or web pages to reach.
-- Its own title bar on Windows, light and dark theme. If the graphics card causes drawing trouble, `--software` draws without it.
+## ADmiral 0.8.1
 
 ### New
-- **Hardware:** disk health (SMART, wear), battery wear, the machine's age (from the purchase date you type in, or a guess from the BIOS date; not for virtual machines), warranty end, and a list of the machines due for replacement.
-- **Computer details:** what starts by itself, non-Microsoft scheduled tasks and the machine certificates, with the ones about to expire flagged.
-- **Uninstall:** programs can be removed from machines right from the Software list.
-- **Maintenance windows:** deployments and uninstalls can be scheduled (once, daily, weekly or monthly).
-- **Quick search:** press `Ctrl+K` anywhere to jump to a computer, user, program, printer or page. Device searches you use a lot can be saved on the Devices page.
-- **Reports by e-mail:** computers, hardware, software, vulnerabilities or recent deployments as an XLSX or PDF attachment, daily, weekly or monthly, through your own SMTP server (Settings > E-mail, with a test mail). The password is stored encrypted and never goes out over a clear-text connection.
-- A nicer calendar in both themes, and a list with a single computer is no longer covered by the scroll bar.
+- **Several OUs in the AD import:** the AD import window now takes several OUs, each either on its own or with everything below it. Import just those, or **save them as a collection**: a dynamic collection that scans, schedules and deployments can target, and computers that later land in those OUs are in it automatically.
+- **Read scope:** under Settings > Windows AD you can pick which OUs computers are read from. When set, a full import reads only those, and computers outside them are removed from the program. Left empty, the whole domain is read as before.
+- **Shut down only if the chain woke it:** the shutdown step of a chain has a new checkbox. When ticked, the computer is shut down only if a wake on LAN step of the same run turned it on. One that was already on stays on. This works for scheduled tasks too, since they run the chain.
+- In the Windows AD settings, the connection test moved up, right below the connection fields.
 
-### Removed
-- **The browser UI and the `admiral serve` command:** the window does everything they did.
-- **Sync between ADmiral instances:** its old settings are dropped at the next save, and the installer removes its firewall rule.
+### Fixes
+- **Deployments:** after starting a new deployment, the lower list (each computer's state) didn't update and a repeating error ("already has a visual parent") showed until you switched to another page and back.
 
 ### Updating
-Download `ADmiral-Setup-0.8.0.exe` and run it over the old version. Your settings and data are kept, and the installer cleans up the old window's files. It leaves the WebView2 Runtime alone, since other programs may use it.
+Download `ADmiral-Setup-0.8.1.exe` and run it over the old version. Your settings and data are kept.
 
 Check `SHA256SUMS.txt` if you want to verify the download.
