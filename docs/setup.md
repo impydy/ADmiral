@@ -14,7 +14,8 @@ up. If you'd rather use WinRM, switch **Settings -> Inventory collection -> Meth
 - Kerberos is the default and the recommended choice. Use host names that match the computers' names in AD, or
   Kerberos won't find the right SPN.
 - NTLMv2 is only used if you tick the fallback, and only after Kerberos really refused the login (never just
-  because a server was unreachable).
+  because a server was unreachable). With it off, a computer that has no valid Kerberos entry in AD (a CNAME alias, a
+  missing SPN) is refused with "No Kerberos ticket for cifs/...". Fix its DNS name or SPN instead of turning NTLM on.
 - WinRM `basic`/`ssl` sends the password in a readable form, so ADmiral only allows it over HTTPS.
 
 ## Computers that can't be reached (offline inbox)

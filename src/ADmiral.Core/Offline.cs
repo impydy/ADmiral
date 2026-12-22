@@ -357,13 +357,21 @@ try {
         var host = (Str(env["host"]) ?? "").Trim();
         if (host.Length == 0) throw new FormatException("not an ADmiral collection file (missing host or data)");
         if (!Remote.IsValidHost(host)) throw new FormatException("not an ADmiral collection file (bad host name)");
-        foreach (var kind in Collector.ListKinds)          // lists must be lists of objects, nothing else
+        JsonObject rec;
+        try
         {
-            var v = data[kind];
-            if (v is not null && v is not JsonArray && v is not JsonObject) throw new FormatException($"bad '{kind}' section");
+            foreach (var kind in Collector.ListKinds)          // lists must be lists of objects, nothing else
+            {
+                var v = data[kind];
+                if (v is not null && v is not JsonArray && v is not JsonObject) throw new FormatException($"bad '{kind}' section");
+            }
+            Collector.LogScriptErrors(host, "offline file", data);
+            rec = Collector.Normalize(data);
         }
-        Collector.LogScriptErrors(host, "offline file", data);
-        var rec = Collector.Normalize(data);
+        catch (Exception exc) when (exc is ArgumentException or InvalidOperationException)   // duplicate key, half a surrogate pair
+        {
+            throw new FormatException($"not an ADmiral collection file ({exc.GetType().Name})", exc);
+        }
         rec["collected_via"] = "file";
         rec["file_collected_at"] = env["collected_at"] is JsonValue ca ? Str(ca) ?? ca.ToJsonString() : "";
         return (env, rec);

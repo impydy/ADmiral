@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.DirectoryServices.Protocols;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 
@@ -44,6 +45,44 @@ public static class Kerberos
     {
         RequireFqdn(host, service + " target");
         return $"{service}/{host.Trim().TrimEnd('.').ToLowerInvariant()}";
+    }
+
+    /// <summary>Before Windows connects to <c>\\host</c> over SMB: with Kerberos chosen and the NTLMv2 fallback off, a Kerberos
+    /// ticket for exactly this host must be obtainable, otherwise nothing is sent to it. Windows' own SMB client negotiates:
+    /// without a service principal name for the host it would silently answer with NTLM, and whoever controls the host's
+    /// name in AD (any user may join a computer) would get the administrator's NTLMv2 response.
+    /// <para><paramref name="ticket"/> asks the domain controller for the ticket (default: <see cref="RequestTicket"/>);
+    /// the target itself is not contacted.</para></summary>
+    public static void RequireSmbTicket(string host, SmbCreds creds, Action<string, NetworkCredential?>? ticket = null)
+    {
+        ArgumentNullException.ThrowIfNull(creds);
+        if (!creds.UseKerberos || creds.NtlmFallback) return;
+        RequireFqdn(host, "SMB target");
+        var spn = Spn("cifs", host);
+        var cred = creds.HasExplicitCredential ? new NetworkCredential(creds.Username, creds.Password, creds.KerberosRealm) : null;
+        try
+        {
+            (ticket ?? RequestTicket)(spn, cred);
+        }
+        catch (Exception exc) when (exc is not (KerberosError or OutOfMemoryException))
+        {
+            throw new KerberosError($"No Kerberos ticket for {spn} ({exc.Message}). ADmiral does not connect, because Windows would " +
+                                    "fall back to NTLM, which is off in the settings. Check that the computer's DNS name matches its " +
+                                    "name in AD (setspn -L <computer>), that the domain controller is reachable and the clock is right.", exc);
+        }
+    }
+
+    /// <summary>Get a Kerberos service ticket (package "Kerberos", never "Negotiate"); throws when there is none.</summary>
+    private static void RequestTicket(string spn, NetworkCredential? credential)
+    {
+        using var auth = new NegotiateAuthentication(new NegotiateAuthenticationClientOptions
+        {
+            Package = "Kerberos", TargetName = spn, Credential = credential ?? CredentialCache.DefaultNetworkCredentials,
+            RequiredProtectionLevel = ProtectionLevel.Sign,
+        });
+        var blob = auth.GetOutgoingBlob(ReadOnlySpan<byte>.Empty, out var status);
+        if (blob is null || status is not (NegotiateAuthenticationStatusCode.ContinueNeeded or NegotiateAuthenticationStatusCode.Completed))
+            throw new AuthenticationException(status.ToString());
     }
 
     /// <summary>'DC=corp,DC=local' -> 'CORP.LOCAL' (empty if the DN has no DC= components).</summary>

@@ -17,6 +17,9 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
 - LDAPS certificates are checked by default; simple binds are only allowed over LDAPS.
 - Kerberos first. NTLMv2 only if you allow it, and only after Kerberos really refused the login, so an attacker
   can't force a downgrade by blocking the KDC.
+- Windows' own SMB client falls back to NTLM on its own when a computer's name has no Kerberos entry. So with the
+  fallback off, ADmiral first asks the domain controller for a Kerberos ticket for that computer and doesn't connect
+  without one.
 
 **The app itself**
 - The window is native and calls the engine directly: there is no local web server or API port, so other users and web
@@ -71,5 +74,8 @@ Handy to include: the ADmiral version (see the About box), what you did, what ha
 - Turning on *Accept files written by user accounts* lets any domain user send in a file for any computer.
 - E-mail reports carry inventory data (computer and user names, serial numbers, software, open vulnerabilities).
   Send them only to people who may see that, and keep in mind that mail usually isn't encrypted end to end.
+- That ticket check can't stop a hostile computer that has a valid Kerberos entry and then offers only NTLM. To close that
+  too, block outgoing NTLM on the machine ADmiral runs on: `Set-SmbClientConfiguration -BlockNTLM $true` (Windows 11
+  24H2 / Server 2025 and later) or the "Restrict NTLM: Outgoing NTLM traffic" policy. Try it on a test machine first.
 - Some parts (the native Windows SMB/service code, real Kerberos/LDAPS) can only really be tested on Windows in a
   domain. If you see something odd there, please tell us.

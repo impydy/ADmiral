@@ -645,7 +645,7 @@ public sealed class NetConnection : IDisposable
     {
         Remote.ValidateHost(host);
         if (share is not ("ADMIN$" or "IPC$")) throw new ArgumentException("unexpected share", nameof(share));
-        if (creds.UseKerberos && !creds.NtlmFallback) Kerberos.RequireFqdn(host, "SMB target");   // IP + no fallback: clear error
+        Kerberos.RequireSmbTicket(host, creds);              // fallback off: no ticket, no connection (Windows would use NTLM)
         if (!creds.HasExplicitCredential) return null;
         var remote = $@"\\{host}\{share}";
         var res = new NetResource { Type = share == "IPC$" ? ResourceTypeAny : ResourceTypeDisk, RemoteName = remote };

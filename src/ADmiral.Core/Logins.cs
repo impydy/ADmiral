@@ -133,6 +133,19 @@ if ($new.Count) {
     /// <summary>(computer name, logon event) of one log file; <see cref="FormatException"/> for anything not valid.</summary>
     public static (string Computer, JsonObject Event) ParseEntry(byte[] raw)
     {
+        try
+        {
+            return ReadEntry(raw);
+        }
+        catch (Exception exc) when (exc is ArgumentException or InvalidOperationException)
+        {
+            // the parsed JSON is read lazily: a duplicate key or half a surrogate pair only throws when it is looked at
+            throw new FormatException($"not valid JSON: {exc.Message}", exc);
+        }
+    }
+
+    private static (string Computer, JsonObject Event) ReadEntry(byte[] raw)
+    {
         if (raw.Length > MaxBytes) throw new FormatException("file too large");
         JsonNode? doc;
         try
@@ -258,6 +271,13 @@ if ($new.Count) {
                 outp.Failed++;
                 retry.Add(path);
                 Log.Logger.LogWarning("Login file {Name} could not be read: {Error}", name, exc.Message);
+                continue;
+            }
+            catch (Exception exc) when (exc is not OutOfMemoryException)       // one bad file must not stop the others
+            {
+                outp.Failed++;
+                read[Key(name)] = null;
+                Log.Logger.LogWarning(exc, "Login file {Name} could not be processed; it is not read again", name);
                 continue;
             }
             if (IsLocalAccount(computer, ev))                  // e.g. written by an older script: not stored
