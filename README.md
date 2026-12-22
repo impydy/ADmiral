@@ -32,7 +32,10 @@ The UI speaks Hungarian and English.
   Optionally (off by default, Settings > Package library) the programs can be matched to Chocolatey packages, to see
   when a newer stable version is out (checked on a schedule you set; the Software list shows it too).
 - **Printers** - poll network printers over SNMP for toner levels and page counts, with a simple forecast.
-- **Users** - AD users and where they've logged on.
+- **USB sticks** - lent someone a stick and now nobody remembers? Add it (plug it in and read it, or pick it from the ones
+  already seen) and ADmiral shows which inventoried computers it was plugged into, and when. Windows remembers old
+  devices, so it doesn't have to be plugged in during the scan. Works for sticks with their own serial number.
+- **Users** - AD users and where they've logged on. They can be imported from several OUs, with their own read scope.
 - **Offline computers** - machines that can't be reached directly can drop their inventory into a shared folder
   with a small PowerShell script (more in [docs/setup.md](docs/setup.md)).
 - **Exports** - any list to XLSX, and collections as TXT, CSV, JSON, an Ansible inventory or a PowerShell list.

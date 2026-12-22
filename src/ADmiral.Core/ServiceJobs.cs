@@ -19,7 +19,7 @@ public static class ServiceJobs
         Func<Progress, object?> fn = kind switch
         {
             "ad-sync" => p => a.SyncAd(p, baseDn, scopes),
-            "ad-users" => p => a.SyncAdUsers(p, baseDn),
+            "ad-users" => p => a.SyncAdUsers(p, baseDn, scopes),
             "vulns" => p => a.RefreshVulns(p),
             "choco" => p => a.ChocoCheck(p, packageId),
             "updates" => p => a.RefreshUpdates(p),

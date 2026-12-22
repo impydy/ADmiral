@@ -25,7 +25,7 @@ internal sealed partial class MainWindow : Window
 {
     private static readonly (string Title, (string Id, string Icon)[] Items)[] RailGroups =
     [
-        ("rail.inventory", [("devices", "computers"), ("users", "users"), ("printers", "printer"), ("hardware", "hardware"), ("-", ""), ("software", "apps"), ("vulns", "shield"), ("winupdates", "patch")]),
+        ("rail.inventory", [("devices", "computers"), ("users", "users"), ("printers", "printer"), ("usb", "usb"), ("hardware", "hardware"), ("-", ""), ("software", "apps"), ("vulns", "shield"), ("winupdates", "patch")]),
         ("rail.actions", [("deployments", "rocket"), ("schedules", "sync"), ("reports", "report"), ("chains", "package"), ("packages", "library")]),
         ("rail.tools", [("remote", "ra"), ("message", "message")]),
     ];
@@ -123,6 +123,7 @@ internal sealed partial class MainWindow : Window
         }
         if (Service.Jobs.List().FirstOrDefault(j => j.Status == "running") is { } running) _ = Follow(running.Id);
         _ = UpdatePromptAsync();
+        _ = UsbAlerts();                     // found by the background service while the window was closed
     }
 
     public void RenderAll()
@@ -280,6 +281,7 @@ internal sealed partial class MainWindow : Window
                 var label = T("job." + job.Kind);
                 if (job.Status == "error") Toast(T("job.failed", ("label", label), ("err", job.Error)), bad: true);
                 else Toast($"{label}: {ResultText(job)}");
+                if (job.Kind is "collect" or "full") _ = UsbAlerts();
                 break;
             }
             // live results: read the list again (at most every 2 s) when more computers have finished
@@ -419,7 +421,7 @@ internal sealed partial class MainWindow : Window
         void Add(string id, string icon, string label, Action<Button> click, bool drop = false) =>
             bar.Children.Add(_tools[id] = Ui.ToolButton(icon, T(label), click, drop));
         Add("scan", "scan", "tb.scan", ScanMenu, drop: true);
-        Add("adsync", "sync", "tb.ad_sync", b => _ = AdBrowserDialog());
+        Add("adsync", "sync", "tb.ad_sync", b => _ = OuPickerDialog());
         bar.Children.Add(Ui.ToolSep());
         Add("library", "library", "tb.library", _ => Go("lib"));
         Add("new-coll", "dyn", "tb.new_coll", _ => NewCollection());
@@ -443,7 +445,7 @@ internal sealed partial class MainWindow : Window
         m.Items.Add(Ui.Item(T("m.scan_all_ping"), "ping", () => _ = StartJob("scan")));
         m.Items.Add(Ui.Item(T("m.scan_all_inv"), "details", () => _ = StartJob("collect")));
         m.Items.Add(new Separator());
-        m.Items.Add(Ui.Item(T("m.ad_sync"), "sync", () => _ = AdBrowserDialog()));
+        m.Items.Add(Ui.Item(T("m.ad_sync"), "sync", () => _ = OuPickerDialog()));
         m.ShowAt(b);
     }
 

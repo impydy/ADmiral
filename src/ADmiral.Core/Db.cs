@@ -331,6 +331,37 @@ public static class Db
             updated     TEXT NOT NULL
         );
         """,
+        // 23: USB storage devices seen on the computers (kept although Windows forgets them, and for the watched ones although
+        // the computer leaves the list: hence no reference to computers), when they were plugged in and out, and the
+        // devices somebody watches. All times UTC
+        """
+        CREATE TABLE usb_device (
+            guid TEXT NOT NULL, vid TEXT NOT NULL, pid TEXT NOT NULL, serial TEXT NOT NULL,
+            computer TEXT NOT NULL,              -- its name when last found
+            name TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '', size_gb REAL,
+            first_install TEXT, last_arrival TEXT, last_removal TEXT,
+            connected INTEGER NOT NULL DEFAULT 0, -- at the last collection
+            first_found TEXT NOT NULL, last_found TEXT NOT NULL,
+            PRIMARY KEY (guid, vid, pid, serial)
+        );
+        CREATE INDEX usb_device_serial ON usb_device (serial);
+        CREATE TABLE usb_event (
+            guid TEXT NOT NULL, vid TEXT NOT NULL, pid TEXT NOT NULL, serial TEXT NOT NULL,
+            time TEXT NOT NULL, event TEXT NOT NULL,        -- in | out
+            PRIMARY KEY (guid, vid, pid, serial, time, event)
+        );
+        CREATE INDEX usb_event_serial ON usb_event (serial);
+        CREATE TABLE usb_watch (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            vid TEXT NOT NULL, pid TEXT NOT NULL,           -- empty: any (only the serial number was typed)
+            serial TEXT NOT NULL,
+            name TEXT NOT NULL, holder TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+            lent_at TEXT NOT NULL DEFAULT '',               -- yyyy-MM-dd, local
+            alert TEXT,                                     -- the computer of a finding nobody has looked at yet
+            created TEXT NOT NULL
+        );
+        CREATE INDEX usb_watch_serial ON usb_watch (serial);
+        """,
     ];
 
     /// <summary>The computer fields that come from Active Directory (replaced by every AD sync).</summary>
@@ -475,7 +506,7 @@ public sealed record DeploymentOwner(string Id, string Host, long Pid, string St
 /// <summary>The inventory database. Thread-safe: one connection, every access under one (re-entrant) lock.
 /// Rows are returned as <c>Dictionary&lt;string, object?&gt;</c> keyed by column name (the JSON the UI gets);
 /// integers come back as <c>long</c>, JSON columns as parsed <see cref="JsonNode"/>s.</summary>
-public sealed class Store : IDisposable
+public sealed partial class Store : IDisposable
 {
     private readonly Lock _lock = new();
     private readonly SqliteConnection _conn;
@@ -763,7 +794,11 @@ public sealed class Store : IDisposable
                 }
             }
             var removed = covered.Except(seen).ToList();
-            foreach (var g in removed) Execute("DELETE FROM computers WHERE guid = ?", g);
+            foreach (var g in removed)
+            {
+                Execute("DELETE FROM computers WHERE guid = ?", g);
+                ForgetUsb(g);
+            }
             return new Dictionary<string, int> { ["added"] = added, ["updated"] = updated, ["removed"] = removed.Count };
         });
 
@@ -1002,7 +1037,7 @@ public sealed class Store : IDisposable
             }
             var scalars = new JsonObject();
             foreach (var (k, v) in inventory)
-                if (!Db.ListKinds.Contains(k) && k != "bitlocker_keys") scalars[k] = v?.DeepClone();   // keys: see SetBitlockerKeys
+                if (!Db.ListKinds.Contains(k) && k is not ("bitlocker_keys" or "usb_devices" or "usb_events")) scalars[k] = v?.DeepClone();   // keys: see SetBitlockerKeys, USB: RecordUsb
             // a local account of the computer is not recorded as its logged-on user (older scripts still send it)
             var compName = Query("SELECT name FROM computers WHERE guid = ?", guid).Select(r => r["name"] as string).FirstOrDefault();
             if (scalars["logged_on_user"] is JsonValue lu && lu.GetValueKind() == JsonValueKind.String
@@ -1045,6 +1080,7 @@ public sealed class Store : IDisposable
                     Execute("INSERT INTO computer_items (guid, kind, pos, data) VALUES (?, ?, ?, ?)",
                             guid, kind, i, list[i]?.ToJsonString() ?? "null");
             }
+            RecordUsb(guid, inventory);
         });
     }
 

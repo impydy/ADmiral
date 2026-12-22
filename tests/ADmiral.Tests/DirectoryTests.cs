@@ -153,7 +153,7 @@ public class DirectoryTests
         public List<AdOu> ListOus(string? parent = null) => [];
         public List<string> GroupMembers(string groupDn) => [];
         public Dictionary<string, Dictionary<string, object?>> FetchUsers(IEnumerable<string> names) => [];
-        public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null) => [];
+        public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null, bool subtree = true) => [];
         public (bool Ok, string Detail) IsAdminAccount(string user) => (true, "demo");
         public Dictionary<string, (bool Ok, string Detail)> OuAdminScope(string user, IEnumerable<string> ouDns) => [];
     }

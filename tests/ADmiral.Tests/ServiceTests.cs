@@ -438,7 +438,7 @@ public sealed class ServiceTests : IDisposable
         public List<AdOu> ListOus(string? parent = null) => _d.ListOus(parent);
         public List<string> GroupMembers(string groupDn) => _d.GroupMembers(groupDn);
         public Dictionary<string, Dictionary<string, object?>> FetchUsers(IEnumerable<string> names) => _d.FetchUsers(names);
-        public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null) => _d.FetchOuUsers(baseDn);
+        public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null, bool subtree = true) => _d.FetchOuUsers(baseDn, subtree);
         public (bool Ok, string Detail) IsAdminAccount(string user) => (false, "not an admin");
         public Dictionary<string, (bool Ok, string Detail)> OuAdminScope(string user, IEnumerable<string> ouDns) =>
             ouDns.ToDictionary(o => o, _ => (false, "no rights here"));

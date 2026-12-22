@@ -46,6 +46,10 @@ public sealed class LdapSettings
     [JsonPropertyName("scope_trees")] public List<string> ScopeTrees { get; set; } = [];
     /// <summary>OUs read from AD without the OUs below them (only the computers directly in them).</summary>
     [JsonPropertyName("scope_ous")] public List<string> ScopeOus { get; set; } = [];
+    /// <summary>The same for the users: OUs whose user accounts are read, with everything below them. Empty together with
+    /// <see cref="UserScopeOus"/>: the whole base DN.</summary>
+    [JsonPropertyName("user_scope_trees")] public List<string> UserScopeTrees { get; set; } = [];
+    [JsonPropertyName("user_scope_ous")] public List<string> UserScopeOus { get; set; } = [];
     [JsonPropertyName("search_filter")] public string SearchFilter { get; set; } = "(objectCategory=computer)";
     [JsonPropertyName("page_size")] public int PageSize { get; set; } = 500;
     [JsonPropertyName("verify_cert")] public bool VerifyCert { get; set; } = true;
@@ -290,7 +294,7 @@ public static class Config
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Editable = new Dictionary<string, IReadOnlyList<string>>
     {
         [""] = ["mode", "stale_days", "language", "theme", "activity_map", "debug_log"],
-        ["ldap"] = ["server", "port", "use_ssl", "base_dn", "auth", "ntlm_fallback", "user", "search_filter", "verify_cert", "ca_file", "scope_trees", "scope_ous"],
+        ["ldap"] = ["server", "port", "use_ssl", "base_dn", "auth", "ntlm_fallback", "user", "search_filter", "verify_cert", "ca_file", "scope_trees", "scope_ous", "user_scope_trees", "user_scope_ous"],
         ["winrm"] = ["user", "transport", "ntlm_fallback", "use_https", "verify_cert", "timeout", "workers"],
         ["collect"] = ["method", "winrm_fallback", "smb_timeout", "response_timeout", "cleanup_delay"],
         ["scan"] = ["ports", "timeout", "workers", "interval_minutes"],
@@ -520,9 +524,13 @@ public static class Config
         // the read scope: real OUs below the base DN, each once (an OU in both lists counts with its subtree)
         static List<string> Dns(IEnumerable<string> list) =>
             [.. list.Select(d => (d ?? "").Trim()).Where(d => d.Length > 0).DistinctBy(DnUtil.NormDn)];
+        static List<string> Without(List<string> ous, List<string> trees) =>
+            [.. Dns(ous).Where(d => !trees.Any(t => DnUtil.NormDn(t) == DnUtil.NormDn(d)))];
         settings.Ldap.ScopeTrees = Dns(settings.Ldap.ScopeTrees);
-        settings.Ldap.ScopeOus = [.. Dns(settings.Ldap.ScopeOus).Where(d => !settings.Ldap.ScopeTrees.Any(t => DnUtil.NormDn(t) == DnUtil.NormDn(d)))];
-        foreach (var d in settings.Ldap.ScopeTrees.Concat(settings.Ldap.ScopeOus))
+        settings.Ldap.ScopeOus = Without(settings.Ldap.ScopeOus, settings.Ldap.ScopeTrees);
+        settings.Ldap.UserScopeTrees = Dns(settings.Ldap.UserScopeTrees);
+        settings.Ldap.UserScopeOus = Without(settings.Ldap.UserScopeOus, settings.Ldap.UserScopeTrees);
+        foreach (var d in settings.Ldap.ScopeTrees.Concat(settings.Ldap.ScopeOus).Concat(settings.Ldap.UserScopeTrees).Concat(settings.Ldap.UserScopeOus))
         {
             Check(DnUtil.SplitDn(d).Count > 0, $"ldap.scope: '{d}' is not a distinguished name");
             Check(settings.Mode != "ldap" || settings.Ldap.BaseDn.Length == 0 || DnUtil.IsUnder(d, settings.Ldap.BaseDn),

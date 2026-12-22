@@ -30,7 +30,7 @@ internal sealed class SettingsPage
     private readonly MainWindow _main;
     private readonly JsonObject _cfg;
     /// <summary>The read scope being edited (saved with the rest of the form).</summary>
-    private List<AdScope> _scopes = [];
+    private List<AdScope> _scopes = [], _userScopes = [];
     private readonly bool _editable;
     private readonly string _home;
     private readonly Dictionary<string, Control> _fields = [];
@@ -52,7 +52,8 @@ internal sealed class SettingsPage
         _cfg = J.Obj(Service.SettingsView());
         _editable = _cfg.Truthy("editable");
         List<string> Dns(string key) => [.. ((_cfg["ldap"] as JsonObject)?[key] as JsonArray ?? []).Select(J.Text)];
-        _scopes = [.. Dns("scope_trees").Select(d => new AdScope(d, true)), .. Dns("scope_ous").Select(d => new AdScope(d, false))];
+        List<AdScope> Scopes(string prefix) => [.. Dns(prefix + "scope_trees").Select(d => new AdScope(d, true)), .. Dns(prefix + "scope_ous").Select(d => new AdScope(d, false))];
+        (_scopes, _userScopes) = (Scopes(""), Scopes("user_"));
         _home = Path.GetDirectoryName(Path.GetFullPath(Service.ConfigPath ?? Service.Settings.DbPath)) ?? ".";
 
         Section("appearance", T("s.appearance"), Appearance());
@@ -290,6 +291,7 @@ internal sealed class SettingsPage
     /// <summary>The whole form as the service takes it. Secrets only when one was typed.</summary>
     internal JsonObject Collect()
     {
+        static JsonArray Dns(List<AdScope> scopes, bool subtree) => new([.. scopes.Where(s => s.Subtree == subtree).Select(s => (JsonNode)s.Dn)]);
         var ports = new JsonArray();
         foreach (var p in V("scan.ports").Split([' ', '\t', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
             ports.Add(int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : throw new ArgumentException(T("av.bad_number", ("label", T("s.ports")), ("value", p))));
@@ -300,8 +302,8 @@ internal sealed class SettingsPage
             {
                 ["server"] = V("ldap.server"), ["base_dn"] = V("ldap.base_dn"), ["auth"] = V("ldap.auth"), ["ntlm_fallback"] = C("ldap.ntlm_fallback"), ["user"] = V("ldap.user"),
                 ["search_filter"] = V("ldap.search_filter"), ["port"] = N("ldap.port", 0), ["use_ssl"] = C("ldap.use_ssl"), ["verify_cert"] = C("ldap.verify_cert"), ["ca_file"] = V("ldap.ca_file"),
-                ["scope_trees"] = new JsonArray([.. _scopes.Where(s => s.Subtree).Select(s => (JsonNode)s.Dn)]),
-                ["scope_ous"] = new JsonArray([.. _scopes.Where(s => !s.Subtree).Select(s => (JsonNode)s.Dn)]),
+                ["scope_trees"] = Dns(_scopes, true), ["scope_ous"] = Dns(_scopes, false),
+                ["user_scope_trees"] = Dns(_userScopes, true), ["user_scope_ous"] = Dns(_userScopes, false),
             },
             ["winrm"] = new JsonObject
             {
@@ -392,34 +394,41 @@ internal sealed class SettingsPage
                     Say(result, "✕ " + MainWindow.ErrorText(exc), "st-bad");
                 }
             }, "ping", always: true),
-            result, Hint("s.ad_hint"), Scope());
+            result, Hint("s.ad_hint"), Scope(false), Scope(true));
         NtlmOnlyWithKerberos("ldap.auth", "ldap.ntlm_fallback");
         if (_cfg.S("mode") == "demo") p.Opacity = 0.55;
         return p;
     }
 
-    /// <summary>The OUs the computers are read from (empty: the whole base DN); chosen in the AD browser.</summary>
-    private Control Scope()
+    /// <summary>The OUs the computers (or the users) are read from (empty: the whole base DN); chosen in the AD browser.</summary>
+    private Control Scope(bool users)
     {
+        List<AdScope> Now() => users ? _userScopes : _scopes;
+        void Set(List<AdScope> l)
+        {
+            if (users) _userScopes = l;
+            else _scopes = l;
+            Draw();
+        }
         var list = new StackPanel { Spacing = 2 };
         void Draw()
         {
             list.Children.Clear();
-            foreach (var s in _scopes)
+            foreach (var s in Now())
                 list.Children.Add(Ui.Row(6, Ui.Icon("ou"), new SelectableTextBlock { Text = s.Dn }.Cls("mono"), Ui.Text(s.Subtree ? $"({T("ad.below")})" : "", "faint")));
-            if (_scopes.Count == 0) list.Children.Add(Ui.Text(T("s.scope_all"), "faint"));
+            if (Now().Count == 0) list.Children.Add(Ui.Text(T("s.scope_all"), "faint"));
         }
         Draw();
-        var pick = Ui.Btn(T("s.scope_pick"), () => _ = _main.OuPickerDialog(_scopes, l => { _scopes = l; Draw(); }), "ou");
-        var clear = Ui.Btn(T("s.scope_clear"), () => { _scopes = []; Draw(); });
+        var pick = Ui.Btn(T("s.scope_pick"), () => _ = _main.OuPickerDialog(Now(), Set, users), "ou");
+        var clear = Ui.Btn(T("s.scope_clear"), () => Set([]));
         pick.IsEnabled = clear.IsEnabled = _editable;
-        var head = Ui.Heading(T("s.scope"));
+        var head = Ui.Heading(T(users ? "s.scope_users" : "s.scope"));
         head.Margin = new Thickness(0, 0, 0, 2);
         // its own part of the AD settings, below the connection and its test
         return new Border
         {
             BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Margin = new Thickness(0, 6, 0, 0),
-            Child = Ui.Col(6, head, list, Ui.Row(8, pick, clear), Hint("s.scope_hint")),
+            Child = Ui.Col(6, head, list, Ui.Row(8, pick, clear), Hint(users ? "s.scope_hint_users" : "s.scope_hint")),
         }.Res(Border.BorderBrushProperty, "BorderSoft");
     }
 

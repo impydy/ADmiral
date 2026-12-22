@@ -35,6 +35,7 @@ internal sealed partial class MainWindow
             "settings" => OpenSettings(),
             "users" => UsersPage(),
             "printers" => PrintersPage(),
+            "usb" => UsbPage(),
             "software" => SoftwarePage(),
             "vulns" => VulnsPage(),
             "winupdates" => WinUpdatesPage(),
@@ -144,7 +145,7 @@ internal sealed partial class MainWindow
                 Rich(step, $"{i}. " + T("w.step" + i));
                 body.Children.Add(step);
             }
-            var go = Ui.Btn(T("w.sync_now"), () => _ = AdBrowserDialog(), "sync", primary: true);
+            var go = Ui.Btn(T("w.sync_now"), () => _ = OuPickerDialog(), "sync", primary: true);
             go.HorizontalAlignment = HorizontalAlignment.Left;
             go.Margin = new Thickness(0, 14);
             body.Children.Add(go);

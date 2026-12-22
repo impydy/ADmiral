@@ -366,6 +366,7 @@ public sealed partial class AdmiralService : IDisposable
         var items = Store.Items(guid);
         c["items"] = items;
         c["apps"] = items.GetValueOrDefault("apps")?.Select(a => Str(a["name"])).ToList() ?? [];
+        c["usb"] = Store.UsbOfComputer(guid);
         c["bitlocker_keys"] = Store.BitlockerKeyList(guid);              // which keys are stored - never the key
         c["hardware"] = Lifecycle.Assess(c["inventory"] as JsonObject, items, c.GetValueOrDefault("purchase_date") as string,
                                          c.GetValueOrDefault("warranty_end") as string, Settings.Lifecycle, DateTimeOffset.UtcNow);
@@ -3121,12 +3122,22 @@ public sealed partial class AdmiralService : IDisposable
         return records.Values.Count(r => !Db.Truthy(r["missing"]));
     }
 
-    /// <summary>Read the user accounts of the whole domain, or of <paramref name="baseDn"/> (an OU) and below (read-only
-    /// LDAP). They appear in the Users list even if they never logged on to a known computer. {total, added}.</summary>
-    public Dictionary<string, int> SyncAdUsers(Progress? progress = null, string? baseDn = null)
+    /// <summary>Read user accounts (read-only LDAP), like <see cref="SyncAd"/> the computers. Nothing given: the users' read
+    /// scope of the settings (<see cref="AdScope.UsersFromSettings"/>), or the whole domain when that is empty; an earlier
+    /// imported user outside the scope is then no longer an imported one. <paramref name="baseDn"/> or
+    /// <paramref name="scopes"/>: only those OUs, and still nothing outside the scope of the settings. The users appear in
+    /// the Users list even if they never logged on to a known computer. {total, added, removed}.</summary>
+    public Dictionary<string, int> SyncAdUsers(Progress? progress = null, string? baseDn = null, IReadOnlyList<AdScope>? scopes = null)
     {
         progress?.Report(0, 1, "Active Directory…");
-        var records = Directory.FetchOuUsers(string.IsNullOrEmpty(baseDn) ? null : baseDn);
+        var configured = AdScope.UsersFromSettings(Settings.Ldap);
+        bool Allowed(string? dn) => configured.Count == 0 || configured.Exists(s => s.Contains(dn));
+        List<AdScope>? asked = scopes is { Count: > 0 } ? [.. scopes] : string.IsNullOrEmpty(baseDn) ? null : [new AdScope(baseDn, true)];
+        var read = asked ?? (configured.Count > 0 ? configured : null);
+        var records = read is null ? Directory.FetchOuUsers()
+            : read.SelectMany(s => Directory.FetchOuUsers(s.Dn, s.Subtree)).ToList();
+        records = [.. records.Where(r => Allowed(r.GetValueOrDefault("dn") as string))
+                             .DistinctBy(r => Str(r.GetValueOrDefault("sam")).ToLowerInvariant())];      // overlapping OUs: once
         var known = Store.AdUsers();
         var added = 0;
         var batch = new Dictionary<string, JsonObject>();
@@ -3139,12 +3150,22 @@ public sealed partial class AdmiralService : IDisposable
             o["imported"] = true;
             batch[key] = o;
         }
+        var removed = 0;
+        if (asked is null && configured.Count > 0)
+            foreach (var (key, k) in known)
+            {
+                if (batch.ContainsKey(key) || !Db.Truthy(k["imported"]) || Allowed(Str(k["dn"]))) continue;
+                var o = (JsonObject)k.DeepClone();
+                o.Remove("imported");                       // still listed when seen in the logon history
+                batch[key] = o;
+                removed++;
+            }
         progress?.Report(0, 1, $"{records.Count}…");
         Store.SaveAdUsers(batch);
         Store.Log("ad-users", T("log.ad_users", ("total", records.Count), ("added", added))
-                              + (string.IsNullOrEmpty(baseDn) ? "" : T("log.ad_scope", ("ou", baseDn))));
+                              + (read is null ? "" : ScopeText(read)));
         progress?.Report(1, 1, "OK");
-        return new Dictionary<string, int> { ["total"] = records.Count, ["added"] = added };
+        return new Dictionary<string, int> { ["total"] = records.Count, ["added"] = added, ["removed"] = removed };
     }
 
     /// <summary>The dashboard counters.</summary>
@@ -3223,10 +3244,13 @@ public sealed partial class AdmiralService : IDisposable
         DataChanged();
         var where = asked ?? (configured.Count > 0 ? configured : null);
         Store.Log("ad-sync", T("log.ad_sync", ("total", records.Count), ("added", result["added"]), ("removed", result["removed"]))
-                             + (where is null ? "" : T("log.ad_scope", ("ou", string.Join("; ", where.Select(s => s.Dn + (s.Subtree ? "" : T("log.ad_only"))))))));
+                             + (where is null ? "" : ScopeText(where)));
         progress?.Report(1, 1, "OK");
         return result;
     }
+
+    private static string ScopeText(IEnumerable<AdScope> scopes) =>
+        T("log.ad_scope", ("ou", string.Join("; ", scopes.Select(s => s.Dn + (s.Subtree ? "" : T("log.ad_only"))))));
 
     /// <summary>A dynamic collection of the computers in <paramref name="scopes"/>: one rule per OU on the OU path
     /// (equals: the OU itself; starts with ".../": below it), any of them.</summary>

@@ -15,7 +15,7 @@ internal sealed class ComputerWindow : DetailWindow
 {
     private static readonly (string Id, string Icon)[] Cats =
     [
-        ("computer", "computer"), ("ad_groups", "group"), ("apps", "apps"), ("health", "hardware"), ("disks", "disk"), ("monitors", "monitor"), ("nics", "nic"), ("hotfixes", "patch"),
+        ("computer", "computer"), ("ad_groups", "group"), ("apps", "apps"), ("health", "hardware"), ("disks", "disk"), ("usb", "usb"), ("monitors", "monitor"), ("nics", "nic"), ("hotfixes", "patch"),
         ("services", "services"), ("startup", "next"), ("tasks", "report"), ("certificates", "shield"), ("local_admins", "admin"), ("local_users", "user"), ("local_groups", "group"), ("ad_users", "users"), ("logons", "log"),
         ("ports", "ping"), ("collections", "coll_stat"), ("tags", "tag"),
     ];
@@ -86,7 +86,7 @@ internal sealed class ComputerWindow : DetailWindow
 
     private static int Count(Comp c, string cat) => cat switch
     {
-        "computer" => -1, "ad_groups" => Texts(c.Data["member_of"]).Count, "ports" => c.Ports.Count, "collections" => J.Rows(c.Data["fleets"]).Count(),
+        "computer" => -1, "ad_groups" => Texts(c.Data["member_of"]).Count, "ports" => c.Ports.Count, "collections" => J.Rows(c.Data["fleets"]).Count(), "usb" => J.Rows(c.Data["usb"]).Count(),
         "tags" => c.Tags.Count, "local_users" => Accounts(c, true).Count, "ad_users" => Accounts(c, false).Count,
         "health" => c.Data["hardware"].Kids("findings").Count, _ => Items(c, cat).Count,
     };
@@ -215,6 +215,10 @@ internal sealed class ComputerWindow : DetailWindow
                 var disks = List(Items(c, "disks"), false, F("t.drive", "drive"), F("t.label", "label"), F("t.fs", "file_system"), new("t.size", d => Fmt.Gb(d.Num("size_gb")), Num: true),
                     new("t.free", d => Fmt.Gb(d.Num("free_gb")), Num: true), new("t.used", d => Used(d) + "%", d => Ui.Row(6, Ui.Meter(Used(d), 110, 10, Used(d) > 90 ? "Bad" : "Accent"), Ui.Text(Used(d) + "%"))));
                 return Bitlocker(c) is { } bl ? new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Children = { disks, BitlockerHead().At(1), bl.At(2) } } : disks;
+            case "usb":
+                return List(J.Rows(c.Data["usb"]).ToList(), true, new("usb.col.model", MainWindow.UsbModel), F("usb.col.serial", "serial"),
+                    new("usb.col.first", d => Fmt.Date(d.S("first_install")), Key: d => d.S("first_install")), new("usb.col.last_arrival", d => Fmt.Date(d.S("last_arrival")), Key: d => d.S("last_arrival")),
+                    new("usb.col.removed", d => d.Num("connected") == 1 ? T("usb.connected") : Fmt.Date(d.S("last_removal")), Key: d => d.S("last_removal")));
             case "nics":
                 return List(Items(c, "nics"), false, F("t.adapter", "name"), F("t.ip", "ip"), F("t.mac", "mac"), F("t.gateway", "gateway"), F("t.dns", "dns"), new("t.dhcp", n => Fmt.YesNo(n.Bool("dhcp"))));
             case "hotfixes":

@@ -432,8 +432,37 @@ public static class Demo
             },
             ["hotfixes"] = new JsonArray([.. hotfixes]), ["apps"] = apps, ["services"] = services, ["local_admins"] = admins, ["user_accounts"] = accounts, ["local_groups"] = localGroups, ["monitors"] = monitors, ["bitlocker"] = bitlocker, ["bitlocker_keys"] = blKeys,
         };
+        if (!isServer) (raw["usb_devices"], raw["usb_events"]) = DemoUsb(name, now);
         return Collector.Normalize(raw);
     }
+
+    private const string LentStick = @"USB\VID_0781&PID_5581\4C530001230101117284", CommonStick = @"USB\VID_0951&PID_1666\E0D55EA574CEF4B0A9190A3B";
+
+    /// <summary>The USB sticks a demo computer remembers: one that wanders between a few computers, one without a serial
+    /// number (no random draws, so the rest of the demo data stays the same).</summary>
+    private static (JsonArray Devices, JsonArray Events) DemoUsb(string name, DateTimeOffset now)
+    {
+        JsonArray devices = [], events = [];
+        var n = name.Length > 0 && char.IsAsciiDigit(name[^1]) ? name[^1] - '0' : 0;
+        void Add(string id, string model, string label, double size, int daysAgo, int hours, bool connected = false)
+        {
+            var start = now.Date.AddDays(-daysAgo).AddHours(9 + n % 6);
+            string first = Db.FormatUtc(start), last = Db.FormatUtc(start.AddHours(26)), gone = Db.FormatUtc(start.AddHours(26 + hours));
+            devices.Add(new JsonObject { ["id"] = id, ["name"] = model, ["label"] = label, ["connected"] = connected, ["first_install"] = first, ["last_arrival"] = last, ["last_removal"] = connected ? null : gone });
+            events.Add(new JsonObject { ["id"] = id, ["time"] = Db.FormatUtc(start.AddHours(1)), ["event"] = "out", ["name"] = model, ["size_gb"] = 0 });
+            events.Add(new JsonObject { ["id"] = id, ["time"] = last, ["event"] = "in", ["name"] = model, ["size_gb"] = size });
+        }
+        if (name.EndsWith("07", StringComparison.Ordinal)) Add(LentStick, "SanDisk Ultra USB Device", "BACKUP", 57.3, 4 + name[0] % 5, 2);
+        if (n is 2 or 5) Add(CommonStick, "Kingston DataTraveler 3.0 USB Device", "KINGSTON", 28.9, 20 + n, 1);
+        if (n == 4) Add($@"USB\VID_048D&PID_1234\6&2A7F{n}C1&0&2", "Generic Flash Disk USB Device", "", 7.5, 40, 1);
+        return (devices, events);
+    }
+
+    /// <summary>What "read the connected stick" finds in the demo.</summary>
+    internal static JsonObject LocalUsb() => new()
+    {
+        ["usb_devices"] = new JsonArray(new JsonObject { ["id"] = LentStick, ["name"] = "SanDisk Ultra USB Device", ["label"] = "BACKUP", ["connected"] = true }),
+    };
 
     /// <summary>The demo's hardware health: its own random stream (seeded from the host), so the rest of the demo data stays
     /// as it was. Some machines are old, some disks worn, some batteries tired, some certificates about to expire.</summary>
@@ -684,6 +713,7 @@ public sealed class DemoDirectory : IDirectory
                 dn = DnUtil.ParentDn(dn);
             }
         }
+        if (DnUtil.NormDn(parent) == DnUtil.NormDn(Demo.Domain)) kids[$"OU=Users,{Demo.Domain}"] = "Users";       // only users in it
         return [.. kids.Select(kv => new AdOu(kv.Key, kv.Value)).OrderBy(o => o.Name.ToLowerInvariant(), StringComparer.Ordinal)];
     }
 
@@ -744,8 +774,8 @@ public sealed class DemoDirectory : IDirectory
         return outp;
     }
 
-    public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null) =>
-        [.. FetchUsers(Demo.Display.Keys).Values.Where(r => string.IsNullOrEmpty(baseDn) || DnUtil.IsUnder((string)r["dn"]!, baseDn))];
+    public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null, bool subtree = true) =>
+        [.. FetchUsers(Demo.Display.Keys).Values.Where(r => string.IsNullOrEmpty(baseDn) || new AdScope(baseDn, subtree).Contains((string)r["dn"]!))];
 
     // The demo domain has no real privileges; evaluation always "passes" the admin gate.
     public (bool Ok, string Detail) IsAdminAccount(string user) => (true, "demo domain (admin gate not enforced)");

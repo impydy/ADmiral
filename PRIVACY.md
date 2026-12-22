@@ -14,7 +14,8 @@ ADmiral works inside your network, and what it learns there stays there.
 ## Your data stays with you
 
 There are no telemetry, analytics or advertising components in ADmiral. What it reads from Active Directory or
-collects from your computers (computer and user names, OUs, inventory, installed software, the hours computers were on, deployment results, logs)
+collects from your computers (computer and user names, OUs, inventory, installed software, the USB storage devices plugged into
+them and when, the hours computers were on, deployment results, logs)
 is never sent to Tidecrest Labs or to anyone else.
 
 Everything lives in the data folder (`C:\ProgramData\ADmiral` by default, or the folder you picked in the

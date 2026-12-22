@@ -31,7 +31,7 @@ public partial class CollectorTests
         "get-ciminstance", "get-winevent", "get-itemproperty", "get-service", "get-smbserverconfiguration",
         "get-localgroupmember", "get-localgroup", "get-bitlockervolume", "test-path", "select-object", "where-object", "sort-object", "foreach-object",
         "measure-object", "convertto-json", "new-object",
-        "get-physicaldisk", "get-storagereliabilitycounter", "get-scheduledtask", "get-scheduledtaskinfo", "get-childitem",
+        "get-physicaldisk", "get-storagereliabilitycounter", "get-scheduledtask", "get-scheduledtaskinfo", "get-childitem", "get-pnpdeviceproperty",
         "microsoft-windows",        // not a cmdlet: the start of an event log's name (...-TerminalServices-LocalSessionManager)
     ];
 
@@ -179,7 +179,8 @@ public partial class CollectorTests
                 ("apps", Ok(new JsonObject { ["apps"] = new JsonArray(new JsonObject { ["name"] = "7-Zip" }) }), ""),
                 ("services", Ok(new JsonObject { ["services"] = new JsonArray(), ["local_admins"] = new JsonArray() }), ""),
                 ("logons", Ok(new JsonObject { ["logons"] = new JsonArray() }), ""),
-                ("health", Ok(new JsonObject { ["physical_disks"] = new JsonArray(), ["tasks"] = new JsonArray() }), "")),
+                ("health", Ok(new JsonObject { ["physical_disks"] = new JsonArray(), ["tasks"] = new JsonArray() }), ""),
+                ("usb", Ok(new JsonObject { ["usb_devices"] = new JsonArray() }), "")),
         };
         var cfg = new WinRMSettings { User = "CORP\\svc", Password = "pw'; Remove-Item C:\\ -Recurse #", Transport = "ntlm" };
         var inv = Collector.WinrmCollect("pc01.contoso.local", cfg, runner: runner);
@@ -273,7 +274,8 @@ public partial class CollectorTests
                 ("apps", Ok(new JsonObject { ["apps"] = new JsonArray() }), ""),
                 ("services", "garbage", ""),
                 ("logons", Ok(new JsonObject { ["logons"] = new JsonArray() }), ""),
-                ("health", Ok(new JsonObject { ["certificates"] = new JsonArray() }), "")),
+                ("health", Ok(new JsonObject { ["certificates"] = new JsonArray() }), ""),
+                ("usb", Ok(new JsonObject { ["usb_devices"] = new JsonArray() }), "")),
         };
         var inv = Collector.WinrmCollect("pc", cfg, runner: runner);
         Assert.Equal("X", (string?)inv["model"]);

@@ -191,6 +191,65 @@ public sealed partial class WindowTests : IDisposable
     });
 
     [Fact]
+    public Task UsersComeFromTheirOwnScope() => Run(async w =>
+    {
+        w.SetSection("settings");
+        await Settle();
+        var page = (SettingsPage)typeof(MainWindow).GetField("_settings", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(w)!;
+        page.Show("connections", "directory");
+        await Settle();
+        var pick = w.GetVisualDescendants().OfType<global::Avalonia.Controls.Button>().Last(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == Strings.T("s.scope_pick")));
+        pick.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(global::Avalonia.Controls.Button.ClickEvent));
+        await Settle();
+        await PickOu(w, "Users");
+        await PickOu(w, "Lab");
+        await Click(w, "d.ok");
+        Shot(w, "settings-user-scope");
+        await Click(w, "s.save");
+        Assert.Equal([$"OU=Users,{Demo.Domain}", $"OU=Lab,{Demo.Domain}"], _service.Settings.Ldap.UserScopeOus);
+        Assert.Empty(_service.Settings.Ldap.ScopeOus);
+
+        w.SetSection("users");
+        await Settle();
+        await Click(w, "u.import");
+        await Settle();
+        await PickOu(w, "Users");
+        Shot(w, "users-ou-picker");
+        Assert.True(Shows(w, Strings.T("ad.title_users")));
+        await Click(w, "ad.import_ous");
+        await Settle(1500);
+        Assert.Contains(_service.Store.AdUsers().Values, u => Db.Truthy(u["imported"]));
+    });
+
+    [Fact]
+    public Task LentStickShowsWhereItWas() => Run(async w =>
+    {
+        w.SetSection("usb");
+        await Settle();
+        Assert.True(Shows(w, Strings.T("usb.empty")));
+        await Click(w, "usb.add");
+        await Settle();
+        await Click(w, "usb.read_local");
+        await Settle(600);
+        w.GetVisualDescendants().OfType<TextBox>().First(b => b.Text?.StartsWith("SanDisk", StringComparison.Ordinal) == true).Text = "Kék pendrive";
+        Shot(w, "usb-add");
+        await Click(w, "d.add");
+        await Settle();
+        var row = Assert.Single(_service.UsbWatches());
+        Assert.Equal("Kék pendrive", row["name"]);
+        Assert.True((int)row["computers"]! > 0);
+        Shot(w, "usb");
+        await Click(w, "usb.seen");
+        await Settle();
+        Shot(w, "usb-seen");
+        await Click(w, "d.cancel");
+        await Click(w, "usb.history");
+        await Settle();
+        Assert.True(Shows(w, Strings.T("usb.where")));
+        Shot(w, "usb-history");
+    });
+
+    [Fact]
     public Task SavingUntouchedSettingsChangesNothing() => Run(async w =>
     {
         static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
@@ -396,7 +455,7 @@ public sealed partial class WindowTests : IDisposable
         await Settle();
         Shot(w, "computer");
         var cats = w.GetVisualDescendants().OfType<ListBox>().First(l => l.Classes.Contains("cats"));
-        Assert.Equal(20, cats.ItemCount);
+        Assert.Equal(21, cats.ItemCount);
         for (var i = 0; i < cats.ItemCount; i++)
         {
             cats.SelectedIndex = i;

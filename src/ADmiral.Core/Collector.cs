@@ -142,7 +142,7 @@ public static partial class Collector
     public static readonly IReadOnlyList<string> ListKinds = Db.ListKinds;
 
     /// <summary>The inventory sections in run order.</summary>
-    public static readonly IReadOnlyList<string> SectionNames = ["general", "hardware", "apps", "services", "logons", "health"];
+    public static readonly IReadOnlyList<string> SectionNames = ["general", "hardware", "apps", "services", "logons", "health", "usb"];
 
     public static readonly IReadOnlyDictionary<int, string> Chassis = new Dictionary<int, string>
     {
@@ -448,6 +448,47 @@ $r.certificates = @(foreach ($st in @('My', 'Remote Desktop', 'WebHosting')) {
       usage = (@($_.EnhancedKeyUsageList | ForEach-Object { [string]$_.FriendlyName }) -join ', '); self_signed = ([string]$_.Subject -eq [string]$_.Issuer) } } })
 """";
 
+    /// <summary>The USB storage devices Windows remembers, plugged in now or not: the device instance id (vendor, product and
+    /// the maker's serial number), the model, the last volume label, and when it was first / last plugged in and last removed
+    /// (Windows 8 and later). The Partition log (Windows 10 and later) adds the single occasions.</summary>
+    private const string PsUsb = """"
+$enum = 'HKLM:\SYSTEM\CurrentControlSet\Enum'
+$here = @{}; Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB\\VID%'" | ForEach-Object { $here[[string]$_.PNPDeviceID] = 1 }
+# the model is with the disk (USBSTOR), whose id starts with the serial number or the parent's prefix
+$model = @{}
+Get-ChildItem -LiteralPath ($enum + '\USBSTOR') -ErrorAction Ignore | Where-Object { $_.PSChildName -like 'Disk&*' } | ForEach-Object {
+  Get-ChildItem -LiteralPath $_.PSPath | ForEach-Object { $model[($_.PSChildName -replace '&\d+$', '')] = [string]$_.GetValue('FriendlyName') } }
+$label = @{}
+Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Portable Devices\Devices' -ErrorAction Ignore | ForEach-Object {
+  $n = $_.PSChildName -split '#'
+  if ($_.PSChildName -like '*USBSTOR#*' -and $n.Count -ge 3) { $label[($n[$n.Count - 2] -replace '&\d+$', '')] = [string]$_.GetValue('FriendlyName') } }
+$prefix = @{}; $stor = @()
+Get-ChildItem -LiteralPath ($enum + '\USB') -ErrorAction Ignore | Where-Object { $_.PSChildName -like 'VID_*' } | ForEach-Object {
+  $t = $_.PSChildName
+  Get-ChildItem -LiteralPath $_.PSPath | ForEach-Object {
+    $x = [pscustomobject]@{ type = $t; inst = [string]$_.PSChildName; id = 'USB\' + $t + '\' + $_.PSChildName; prefix = [string]$_.GetValue('ParentIdPrefix') }
+    if ($x.prefix) { $prefix[$x.prefix] = $x }
+    if ([string]$_.GetValue('Service') -in @('USBSTOR', 'UASPStor')) { $stor += $x } } }
+$done = @{}
+$r.usb_devices = @($stor | Select-Object -First 500 | ForEach-Object {
+  # one function of a composite device: the serial number is the whole device's
+  $x = $_; if ($x.type -like '*&MI_*') { $p = $prefix[($x.inst -replace '&[^&]*$', '')]; if ($p) { $x = $p } }
+  if (-not $done.ContainsKey($x.id)) {
+    $done[$x.id] = 1; $w = @{}
+    try { Get-PnpDeviceProperty -InstanceId $x.id -KeyName 'DEVPKEY_Device_FirstInstallDate', 'DEVPKEY_Device_LastArrivalDate', 'DEVPKEY_Device_LastRemovalDate' -ErrorAction Stop |
+      Where-Object { $_.Data -is [datetime] } | ForEach-Object { $w[[string]$_.KeyName] = D $_.Data } } catch {}
+    $k = $x.inst; if (-not $model.ContainsKey($k) -and $_.prefix) { $k = $_.prefix }
+    [ordered]@{ id = $x.id; name = [string]$model[$k]; label = [string]$label[$k]; connected = $here.ContainsKey($x.id);
+      first_install = $w['DEVPKEY_Device_FirstInstallDate']; last_arrival = $w['DEVPKEY_Device_LastArrivalDate']; last_removal = $w['DEVPKEY_Device_LastRemovalDate'] } } })
+# event 1006: a disk came (with its size) or went (size 0)
+$r.usb_events = @(Get-WinEvent -LogName 'Microsoft-Windows-Partition/Diagnostic' -FilterXPath '*[System[(EventID=1006)]]' -MaxEvents 1000 -ErrorAction Ignore | ForEach-Object {
+  $e = @{}; foreach ($n in @(([xml]$_.ToXml()).Event.EventData.Data)) { if ($n.Name) { $e[[string]$n.Name] = [string]$n.'#text' } }
+  if ($e['ParentId'] -like 'USB\VID_*') {
+    $size = 0.0; [void][double]::TryParse($e['Capacity'], [ref]$size)
+    [ordered]@{ id = $e['ParentId']; time = D $_.TimeCreated; event = $(if ($size -gt 0) { 'in' } else { 'out' });
+      name = (([string]$e['Manufacturer']).Trim() + ' ' + ([string]$e['Model']).Trim()).Trim(); size_gb = [math]::Round($size / 1GB, 1) } } })
+"""";
+
     /// <summary>The recovery passwords, encrypted on the computer with ADmiral's RSA public key (OAEP) before they
     /// leave it: neither the result file, the network nor the database ever holds one readable. Only when BitLocker
     /// answered (an empty list then means "no recovery password", and replaces the stored ones).</summary>
@@ -477,6 +518,7 @@ if ($blv.Count) {
         "services" => PsServices,
         "logons" => PsLogons,
         "health" => PsHealth,
+        "usb" => PsUsb,
         _ => throw new ArgumentException($"unknown inventory section '{section}'", nameof(section)),
     };
 

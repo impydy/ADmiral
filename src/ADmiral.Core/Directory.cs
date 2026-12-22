@@ -34,6 +34,10 @@ public sealed record AdScope([property: JsonPropertyName("dn")] string Dn, [prop
     public static List<AdScope> FromSettings(LdapSettings s) =>
         [.. s.ScopeTrees.Select(d => new AdScope(d, true)), .. s.ScopeOus.Select(d => new AdScope(d, false))];
 
+    /// <summary>The configured scopes of the users; empty: the whole base DN.</summary>
+    public static List<AdScope> UsersFromSettings(LdapSettings s) =>
+        [.. s.UserScopeTrees.Select(d => new AdScope(d, true)), .. s.UserScopeOus.Select(d => new AdScope(d, false))];
+
     /// <summary>The OU path the collection rules compare (contoso.local/Workstations/Budapest) of the OU itself.</summary>
     public string OuPath => DnUtil.OuPath("CN=x," + Dn);
 }
@@ -60,7 +64,7 @@ public interface IDirectory
     Dictionary<string, Dictionary<string, object?>> FetchUsers(IEnumerable<string> names);
 
     /// <summary>Every user account in <paramref name="baseDn"/> (default: the whole domain) and below.</summary>
-    List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null);
+    List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null, bool subtree = true);
 
     /// <summary>Is <paramref name="user"/> a (nested) member of Domain Admins / Enterprise Admins / Administrators?</summary>
     (bool Ok, string Detail) IsAdminAccount(string user);
@@ -533,16 +537,16 @@ public sealed class AdDirectory : IDirectory
         return outMap;
     }
 
-    public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null)
+    public List<Dictionary<string, object?>> FetchOuUsers(string? baseDn = null, bool subtree = true)
     {
         var b = Scope(baseDn);
         using var conn = Connect();
-        return ReadUsers(conn, b, UserFilter).ToList();
+        return ReadUsers(conn, b, UserFilter, subtree).ToList();
     }
 
-    private IEnumerable<Dictionary<string, object?>> ReadUsers(ILdapSession conn, string baseDn, string filter)
+    private IEnumerable<Dictionary<string, object?>> ReadUsers(ILdapSession conn, string baseDn, string filter, bool subtree = true)
     {
-        foreach (var e in conn.Search(new LdapQuery(baseDn, filter, LdapScope.Subtree, UserAttrs, PageSize)))
+        foreach (var e in conn.Search(new LdapQuery(baseDn, filter, subtree ? LdapScope.Subtree : LdapScope.OneLevel, UserAttrs, PageSize)))
         {
             var attrs = Decode(e);
             attrs["distinguishedName"] = new List<object?> { e.Dn };

@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
                 Toast(T("u.refreshed", ("n", await Task.Run(() => Service.SyncUsers(force: true)))));
                 await Load();
             }), "sync"),
-            Ui.Btn(T("u.import"), () => _ = AdBrowserDialog(users: true), "sync"),
+            Ui.Btn(T("u.import"), () => _ = OuPickerDialog(users: true), "sync"),
             Ui.Btn(T("tb.details"), () => { if (table.Selection.Count > 0) OpenUser(table.Selection[0].S("key")); }, "details"),
             Ui.Btn(T("u.remove"), () => _ = RemoveUsers(table.Selection), "block"),
             FilterBox("users", T("page.filter"), Draw, 200)), host);

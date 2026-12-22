@@ -387,43 +387,11 @@ internal sealed partial class MainWindow
         return (tree, root);
     }
 
-    /// <summary>Read-only: pick the OU the import of the users starts from; the computers: <see cref="OuPickerDialog"/>.</summary>
-    private async Task AdBrowserDialog(bool users = false)
-    {
-        if (!users)
-        {
-            await OuPickerDialog();
-            return;
-        }
-        var chosen = "";
-        var sel = new TextBlock { TextWrapping = TextWrapping.Wrap }.Cls("mono");
-        string root = "";
-        var made = await OuTree(dn =>
-        {
-            chosen = dn;
-            sel.Text = dn == root ? T("ad.whole") : dn;
-        });
-        if (made is not { } m) return;
-        root = m.Root;
-        if (chosen.Length == 0 || chosen == root) (chosen, sel.Text) = (root, T("ad.whole"));
-        var box = Ui.Boxed(m.Tree);
-        box.Height = 340;
-        Layer? layer = null;
-        layer = Dialog(T("ad.title_users"), Ui.Col(8, Ui.Callout(T("ad.hint_users")), box, Ui.Row(6, Ui.Text(T("ad.selected"), "faint"), sel)),
-        [
-            Ui.Btn(T("d.cancel"), () => layer!.Close()),
-            Ui.Btn(T("ad.import"), () =>
-            {
-                layer!.Close();
-                _ = StartJob("ad-users", baseDn: chosen == root ? null : chosen);
-            }, primary: true),
-        ]);
-    }
-
     /// <summary>Several OUs from the tree, each as "only itself" or "with everything below it". Without
     /// <paramref name="picked"/>: read their computers now, or save them as a collection (the scan can then go to that
-    /// collection); with it (the read scope of the settings): hand the list back.</summary>
-    internal async Task OuPickerDialog(IReadOnlyList<AdScope>? initial = null, Action<List<AdScope>>? picked = null)
+    /// collection); with it (the read scope of the settings): hand the list back. <paramref name="users"/>: the same for
+    /// the user accounts (they have no collections).</summary>
+    internal async Task OuPickerDialog(IReadOnlyList<AdScope>? initial = null, Action<List<AdScope>>? picked = null, bool users = false)
     {
         var list = (initial ?? []).ToList();
         var current = "";
@@ -443,7 +411,7 @@ internal sealed partial class MainWindow
                 var x = new Button { Content = "✕", Padding = new Thickness(6, 0) }.Cls("x");
                 x.Click += (_, _) => { list.RemoveAt(at); Dispatcher.UIThread.Post(Draw); };
                 Avalonia.Automation.AutomationProperties.SetName(x, T("ad.remove"));
-                var below = Ui.Check(T("ad.below"), s.Subtree, on => list[at] = list[at] with { Subtree = on }).Tip(T("ad.below_tip"));
+                var below = Ui.Check(T("ad.below"), s.Subtree, on => list[at] = list[at] with { Subtree = on }).Tip(T(users ? "ad.below_tip_users" : "ad.below_tip"));
                 below.Margin = new Thickness(12, 0, 0, 0);
                 rows.Children.Add(new DockPanel
                 {
@@ -463,11 +431,11 @@ internal sealed partial class MainWindow
         m.Tree.DoubleTapped += (_, _) => Add();
         var box = Ui.Boxed(m.Tree);
         box.Height = 300;
-        var scoped = AdScope.FromSettings(Service.Settings.Ldap).Count > 0;
-        var body = Ui.Col(8, Ui.Callout(T(picked is null ? "ad.hint_multi" : "ad.hint_scope")), box,
+        var scoped = (users ? AdScope.UsersFromSettings(Service.Settings.Ldap) : AdScope.FromSettings(Service.Settings.Ldap)).Count > 0;
+        var body = Ui.Col(8, Ui.Callout(T((picked is null ? "ad.hint_multi" : "ad.hint_scope") + (users ? "_users" : ""))), box,
             Ui.Row(8, Ui.Btn(T("ad.add"), Add, "ou"), Ui.Text(T("ad.add_tip"), "faint")),
             Ui.Heading(T("ad.chosen")), rows);
-        if (picked is null && scoped) body.Children.Add(Ui.Wrapped(T("ad.scoped_note"), "faint"));
+        if (picked is null && scoped) body.Children.Add(Ui.Wrapped(T(users ? "ad.scoped_note_users" : "ad.scoped_note"), "faint"));
         Layer? layer = null;
         Control[] buttons;
         if (picked is not null)
@@ -490,21 +458,21 @@ internal sealed partial class MainWindow
             var read = Ui.Btn(T("ad.import_ous"), () =>
             {
                 layer!.Close();
-                _ = StartJob("ad-sync", scopes: list.ToList());
+                _ = StartJob(users ? "ad-users" : "ad-sync", scopes: list.ToList());
             }, primary: true);
             var whole = Ui.Btn(T(scoped ? "ad.import_scope" : "ad.import_all"), () =>
             {
                 layer!.Close();
-                _ = StartJob("ad-sync");
-            }).Tip(T(scoped ? "ad.import_scope_tip" : "ad.import_all_tip"));
+                _ = StartJob(users ? "ad-users" : "ad-sync");
+            }).Tip(T((scoped ? "ad.import_scope_tip" : "ad.import_all_tip") + (users && scoped ? "_users" : "")));
             needList = [save, read];
-            body.Children.Add(Ui.Boxed(Ui.Row(8, Ui.Text(T("ad.as_fleet"), "muted"), name, save), padding: new Thickness(10, 8)));
+            if (!users) body.Children.Add(Ui.Boxed(Ui.Row(8, Ui.Text(T("ad.as_fleet"), "muted"), name, save), padding: new Thickness(10, 8)));
             buttons = [Ui.Btn(T("d.cancel"), () => layer!.Close()), whole, read];
-            layer = Dialog(T("ad.title"), body, buttons, width: 820);
+            layer = Dialog(T(users ? "ad.title_users" : "ad.title"), body, buttons, width: 820);
             Draw();
             return;
         }
-        layer = Dialog(T("ad.title_scope"), body, buttons, width: 820);
+        layer = Dialog(T(users ? "s.scope_users" : "ad.title_scope"), body, buttons, width: 820);
         Draw();
     }
 
