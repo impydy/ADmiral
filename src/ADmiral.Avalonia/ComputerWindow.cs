@@ -44,8 +44,11 @@ internal sealed class ComputerWindow : DetailWindow
     public ComputerWindow(MainWindow main, List<string> list, string guid) : base(main, list, guid, _lastCat)
     {
         AddTool("scan", "scan", "cw.scan", b => _ = Main.StartJob("full", [Key]));
-        AddTool("ping", "ping", "m.scan_ping", b => _ = Main.StartJob("scan", [Key]));
+        AddTool("ping", "ping", "cw.ping", b => _ = Main.StartJob("scan", [Key]));
+        Tools["ping"].Tip(T("m.scan_ping"));
         AddTool("ra", "ra", "cw.ra", _ => Tool(() => Main.Service.RemoteAssist(_c!.Name)));
+        AddTool("cmrc", "remote", "cw.cmrc", _ => Tool(() => Main.Service.RemoteControl(_c!.Host)));
+        Tools["cmrc"].Tip(T("cw.cmrc_tip"));
         AddTool("events", "log", "cw.events", _ => Tool(() => Main.Service.EventViewer(_c!.Host)));
         AddTool("mmc", "admin", "cw.mmc", _ => Tool(() => Main.Service.ComputerManagement(_c!.Host)));
         AddSep();

@@ -19,7 +19,7 @@ internal sealed class SettingsPage
 {
     private static readonly (string Id, string[] Keys)[] Groups =
     [
-        ("general", ["appearance", "messages"]), ("connections", ["directory", "proxy", "mail"]),
+        ("general", ["appearance", "messages", "remote"]), ("connections", ["directory", "proxy", "mail"]),
         ("inventory", ["scanning", "collect", "winrm", "offline", "logins", "retry", "lifecycle"]), ("security", ["vulns", "updates"]),
         ("deploy", ["packages", "deploy"]), ("troubleshoot", ["diag", "logs"]), (UpdateGroup, ["appupd"]),
     ];
@@ -58,6 +58,7 @@ internal sealed class SettingsPage
 
         Section("appearance", T("s.appearance"), Appearance());
         Section("messages", T("s.messages"), Num("messages.history_keep", "s.msg_keep"), Hint("s.msg_hint"));
+        Section("remote", T("s.remote"), Txt("remote.cmrc_path", "s.cmrc_path", hint: @"C:\Tools\CmRcViewer\CmRcViewer.exe"), Hint("s.cmrc_hint"));
         Section("directory", T("s.directory"), Ldap());
         Section("proxy", T("s.proxy"), Proxy());
         Section("mail", T("s.mail"), Mail());
@@ -321,6 +322,7 @@ internal sealed class SettingsPage
             ["packages"] = new JsonObject { ["folder"] = V("packages.folder"), ["choco_enabled"] = C("packages.choco_enabled"), ["choco_check_hours"] = N("packages.choco_check_hours") },
             ["deploy"] = new JsonObject { ["timeout_minutes"] = N("deploy.timeout_minutes") },
             ["messages"] = new JsonObject { ["history_keep"] = N("messages.history_keep") },
+            ["remote"] = new JsonObject { ["cmrc_path"] = V("remote.cmrc_path").Trim('"') },
             ["lifecycle"] = new JsonObject
             {
                 ["replace_years"] = N("lifecycle.replace_years"), ["warranty_warn_days"] = N("lifecycle.warranty_warn_days"),

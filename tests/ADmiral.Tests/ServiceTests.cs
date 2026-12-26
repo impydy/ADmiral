@@ -907,6 +907,50 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void RemoteControlStartsCmRcViewerWithTheValidatedHost()
+    {
+        const string Found = @"C:\Program Files (x86)\Microsoft Endpoint Manager\AdminConsole\bin\i386\CmRcViewer.exe", Own = @"D:\Tools\CmRcViewer.exe";
+        var starter = new FakeStarter();
+        App.ProcessStarter = starter;
+        App.CmRcFinder = () => null;
+        Assert.Throws<NotFound>(() => App.RemoteControl("LT-001"));       // no console on this machine
+        App.CmRcFinder = () => Found;
+        App.RemoteControl("LT-001.contoso.local.");
+        var info = Assert.Single(starter.Started);
+        Assert.Equal(Found, info.FileName);
+        Assert.Equal(new[] { "LT-001.contoso.local" }, info.ArgumentList);
+        Assert.Equal("", info.Arguments);
+        Assert.Equal("", info.Verb);                                      // no elevation: runs as the signed-in user
+        foreach (var bad in new[] { "", "pc1 & calc", "/x", "-pc", "a;b", @"pc1 \\site", new string('a', 300) })
+            Assert.ThrowsAny<ArgumentException>(() => App.RemoteControl(bad));
+        Assert.Single(starter.Started);
+        App.Settings.Remote.CmRcPath = Own;                               // the path from the settings comes first
+        App.RemoteControl("LT-001");
+        Assert.Equal(Own, starter.Started[^1].FileName);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Tools\CmRcViewer.exe", true)]
+    [InlineData(@"c:\cmrcviewer.EXE", true)]
+    [InlineData(@"\\srv01\tools$\CmRc\CmRcViewer.exe", true)]
+    [InlineData("CmRcViewer.exe", false)]
+    [InlineData(@"Tools\CmRcViewer.exe", false)]
+    [InlineData(@"C:CmRcViewer.exe", false)]
+    [InlineData(@"C:\Tools\..\Temp\CmRcViewer.exe", false)]
+    [InlineData(@"C:\Windows\System32\cmd.exe", false)]
+    [InlineData(@"C:\Tools\xCmRcViewer.exe", false)]
+    [InlineData("C:\\Tools\\CmRcViewer.exe\n", false)]
+    [InlineData(@"http://evil/CmRcViewer.exe", false)]
+    public void TheRemoteControlPathMustNameCmRcViewer(string path, bool ok)
+    {
+        Assert.Equal(ok, AdmiralService.ValidCmRcPath(path));
+        var s = new Settings { Mode = "demo" };
+        s.Remote.CmRcPath = path;
+        if (ok) Config.ValidateSettings(s);
+        else Assert.Throws<ConfigError>(() => Config.ValidateSettings(s));
+    }
+
+    [Fact]
     public void ComputerManagementStartsTheSnapInForTheValidatedHost()
     {
         var starter = new FakeStarter();

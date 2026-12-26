@@ -206,6 +206,13 @@ public sealed class MessageSettings
     [JsonPropertyName("history_keep")] public int HistoryKeep { get; set; } = 50;
 }
 
+/// <summary>Remote control of a computer.</summary>
+public sealed class RemoteSettings
+{
+    /// <summary>full path of the Configuration Manager remote control viewer (CmRcViewer.exe); empty = look for the installed console</summary>
+    [JsonPropertyName("cmrc_path")] public string CmRcPath { get; set; } = "";
+}
+
 /// <summary>When hardware counts as due for replacement and what to warn about early.</summary>
 public sealed class LifecycleSettings
 {
@@ -263,6 +270,7 @@ public sealed class Settings
     [JsonPropertyName("packages")] public PackagesSettings Packages { get; set; } = new();
     [JsonPropertyName("deploy")] public DeploySettings Deploy { get; set; } = new();
     [JsonPropertyName("messages")] public MessageSettings Messages { get; set; } = new();
+    [JsonPropertyName("remote")] public RemoteSettings Remote { get; set; } = new();
     [JsonPropertyName("lifecycle")] public LifecycleSettings Lifecycle { get; set; } = new();
     [JsonPropertyName("mail")] public MailSettings Mail { get; set; } = new();
 }
@@ -308,6 +316,7 @@ public static class Config
         ["packages"] = ["folder", "choco_enabled", "choco_check_hours"],
         ["deploy"] = ["timeout_minutes"],
         ["messages"] = ["history_keep"],
+        ["remote"] = ["cmrc_path"],
         ["lifecycle"] = ["replace_years", "warranty_warn_days", "cert_warn_days", "battery_min_percent"],
         ["mail"] = ["host", "port", "security", "from", "user"],
     };
@@ -320,7 +329,7 @@ public static class Config
         ["updates"] = typeof(UpdatesSettings), ["appupdate"] = typeof(AppUpdateSettings), ["logins"] = typeof(LoginSettings),
         ["filecollect"] = typeof(OfflineSettings), ["vulns"] = typeof(VulnSettings), ["packages"] = typeof(PackagesSettings),
         ["deploy"] = typeof(DeploySettings), ["messages"] = typeof(MessageSettings), ["lifecycle"] = typeof(LifecycleSettings),
-        ["mail"] = typeof(MailSettings),
+        ["mail"] = typeof(MailSettings), ["remote"] = typeof(RemoteSettings),
     };
 
     internal static readonly HashSet<Type> SectionTypes = [.. Sections.Values];
@@ -561,6 +570,7 @@ public static class Config
         Check(settings.Packages.ChocoCheckHours is >= 0 and <= 720, "packages.choco_check_hours must be between 0 and 720");
         Check(settings.Deploy.TimeoutMinutes is >= 1 and <= 1440, "deploy.timeout_minutes must be between 1 and 1440");
         Check(settings.Messages.HistoryKeep is >= 0 and <= MaxMessageHistory, $"messages.history_keep must be between 0 and {MaxMessageHistory}");
+        Check(settings.Remote.CmRcPath.Length == 0 || AdmiralService.ValidCmRcPath(settings.Remote.CmRcPath), "remote.cmrc_path must be the full path of CmRcViewer.exe");
         Check(settings.Logins.IntervalMinutes is >= 1 and <= 1440, "logins.interval_minutes must be between 1 and 1440");
         Check(settings.Logins.RetentionDays is >= 1 and <= 3650, "logins.retention_days must be between 1 and 3650");
         Check(settings.StaleDays >= 1, "stale_days must be at least 1");
@@ -694,6 +704,11 @@ public static class Config
         # Send message page: how many sent messages the history keeps (text, computers, outcome on each);
         # older ones are deleted. 0 = no history. At most 1000.
         history_keep = 50
+
+        [remote]
+        # Remote control button of the computer window: the full path of Configuration Manager's CmRcViewer.exe,
+        # e.g. 'C:\Tools\CmRcViewer\CmRcViewer.exe'. Empty = the one of the installed Configuration Manager console.
+        cmrc_path = ""
 
         [retry]
         # The "ADmiral retry" Windows service (installed from Settings) re-queries computers that were

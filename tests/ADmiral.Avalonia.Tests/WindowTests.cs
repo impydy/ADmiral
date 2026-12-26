@@ -266,6 +266,7 @@ public sealed partial class WindowTests : IDisposable
         w.SetSection("settings");
         await Settle();
         Tagged<TextBox>(w, "s.msg_keep").Text = "77";
+        Tagged<TextBox>(w, "s.cmrc_path").Text = "\"C:\\Tools\\CmRcViewer.exe\"";   // as Explorer copies a path
         Tagged<TextBox>(w, "s.stale").Text = "";                  // emptied: the number in use stays
         Tagged<TextBox>(w, "s.proxy_url").Text = "http://proxy.contoso.local:8080";
         Tagged<TextBox>(w, "s.proxy_user").Text = "svc";
@@ -273,6 +274,7 @@ public sealed partial class WindowTests : IDisposable
         var stale = _service.Settings.StaleDays;
         await Click(w, "s.save");
         Assert.Equal(77, _service.Settings.Messages.HistoryKeep);
+        Assert.Equal(@"C:\Tools\CmRcViewer.exe", _service.Settings.Remote.CmRcPath);
         Assert.Equal(stale, _service.Settings.StaleDays);
         Assert.Equal("titok-123", _service.Settings.Proxy.Password);
         var pw = Tagged<TextBox>(w, "s.proxy_pw");
@@ -454,6 +456,8 @@ public sealed partial class WindowTests : IDisposable
         w.OpenComputer(c.Guid);
         await Settle();
         Shot(w, "computer");
+        var bar = Button(w, "cw.close").GetVisualAncestors().OfType<ScrollViewer>().First();
+        Assert.True(bar.Extent.Width <= bar.Viewport.Width, $"the toolbar does not fit: {bar.Extent.Width} > {bar.Viewport.Width}");
         var cats = w.GetVisualDescendants().OfType<ListBox>().First(l => l.Classes.Contains("cats"));
         Assert.Equal(21, cats.ItemCount);
         for (var i = 0; i < cats.ItemCount; i++)

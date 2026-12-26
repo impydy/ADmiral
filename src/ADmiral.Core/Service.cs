@@ -95,7 +95,8 @@ public sealed partial class AdmiralService : IDisposable
     /// <summary>Controls the Windows retry service (default: <see cref="Retry.DefaultControl"/>).</summary>
     public IRetryServiceControl RetryService { get; set; } = Retry.DefaultControl;
 
-    /// <summary>Starts msra.exe (Remote Assistance), eventvwr.exe (Event Viewer) and mmc.exe (Computer Management).</summary>
+    /// <summary>Starts msra.exe (Remote Assistance), eventvwr.exe (Event Viewer), mmc.exe (Computer Management) and
+    /// CmRcViewer.exe (Configuration Manager remote control).</summary>
     public IProcessStarter ProcessStarter { get; set; } = new ShellProcessStarter();
 
     /// <summary>Owner checks of the shared-folder files (null = the real Windows check).</summary>
@@ -3894,6 +3895,66 @@ public sealed partial class AdmiralService : IDisposable
         catch (System.ComponentModel.Win32Exception exc)
         {
             throw new InvalidOperationException($"mmc.exe could not be started ({exc.Message})", exc);
+        }
+    }
+
+    // a local (C:\...) or shared (\\server\share\...) full path that ends in CmRcViewer.exe: the setting cannot name another program
+    [GeneratedRegex(@"\A(?:[A-Za-z]:|\\\\[^\\/:*?""<>|\x00-\x1f]+\\[^\\/:*?""<>|\x00-\x1f]+)(?:\\[^\\/:*?""<>|\x00-\x1f]+)*\\CmRcViewer\.exe\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CmRcPathRe();
+
+    public static bool ValidCmRcPath(string path) => CmRcPathRe().IsMatch(path) && !path.Split('\\').Contains("..");
+
+    /// <summary>Where the installed Configuration Manager console may keep CmRcViewer.exe. Only places an administrator
+    /// controls (HKLM, the machine-wide variable, Program Files): never PATH, the current folder or a per-user variable.</summary>
+    private static IEnumerable<string> CmRcCandidates()
+    {
+        if (!OperatingSystem.IsWindows()) yield break;
+        foreach (var view in new[] { Microsoft.Win32.RegistryView.Registry32, Microsoft.Win32.RegistryView.Registry64 })
+        {
+            using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, view);
+            using var key = hklm.OpenSubKey(@"SOFTWARE\Microsoft\ConfigMgr10\Setup");
+            if (key?.GetValue("UI Installation Directory") is string { Length: > 0 } dir) yield return Path.Combine(dir, "bin", "i386", CmRcExe);
+        }
+        // SMS_ADMIN_UI_PATH is the console's bin\i386 folder
+        if (Environment.GetEnvironmentVariable("SMS_ADMIN_UI_PATH", EnvironmentVariableTarget.Machine) is { Length: > 0 } ui) yield return Path.Combine(ui, CmRcExe);
+        foreach (var root in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+            foreach (var product in new[] { "Microsoft Endpoint Manager", "Microsoft Configuration Manager", "Microsoft Endpoint Configuration Manager" })
+                yield return Path.Combine(Environment.GetFolderPath(root), product, "AdminConsole", "bin", "i386", CmRcExe);
+    }
+
+    private const string CmRcExe = "CmRcViewer.exe";
+
+    /// <summary>Finds CmRcViewer.exe of the installed console; null = not installed (tests replace it).</summary>
+    public Func<string?> CmRcFinder { get; set; } = () => CmRcCandidates().FirstOrDefault(p => ValidCmRcPath(p) && File.Exists(p));
+
+    /// <summary>The Configuration Manager remote control viewer connecting to <paramref name="host"/>
+    /// (<c>CmRcViewer.exe &lt;host&gt;</c>; the name validated and passed as a separate argument).</summary>
+    public static ProcessStartInfo RemoteControlStartInfo(string viewer, string host)
+    {
+        if (!ValidCmRcPath(viewer)) throw new ArgumentException($"invalid CmRcViewer.exe path: '{viewer}'");
+        var info = new ProcessStartInfo(viewer) { UseShellExecute = true };
+        info.ArgumentList.Add(ValidRemoteHost(host));
+        return info;
+    }
+
+    /// <summary>Open a Configuration Manager remote control session to the target computer. It runs as the signed-in
+    /// user; whether the session is allowed is decided by the client settings on that computer.</summary>
+    public void RemoteControl(string host)
+    {
+        var set = Settings.Remote.CmRcPath;
+        var real = ProcessStarter is ShellProcessStarter;
+        if (real && !OperatingSystem.IsWindows())
+            throw new InvalidOperationException("Remote control (CmRcViewer.exe) is only available on Windows");
+        if (real && set.Length > 0 && !File.Exists(set)) throw new NotFound(T("err.cmrc_missing_at", ("path", set)));
+        var info = RemoteControlStartInfo(set.Length > 0 ? set : CmRcFinder() ?? throw new NotFound(T("err.cmrc_missing")), host);
+        Log.Logger.LogInformation("Remote control: CmRcViewer.exe {Host}", info.ArgumentList[0]);
+        try
+        {
+            ProcessStarter.Start(info);
+        }
+        catch (System.ComponentModel.Win32Exception exc)
+        {
+            throw new InvalidOperationException($"CmRcViewer.exe could not be started ({exc.Message})", exc);
         }
     }
 
